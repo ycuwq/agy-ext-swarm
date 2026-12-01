@@ -4,6 +4,13 @@ All notable changes to **AGY Ext Swarm** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.3] - 2026-12-01
+
+### Security
+
+- **Child-Process Host Environment Isolation (`server/src/worktree.ts`, `server/src/providers/index.ts`, `SECURITY.md`)**: Added `isHostInternalEnvKey` and updated `buildAugmentedEnv` to strip inherited Antigravity host-internal environment variables (`ANTIGRAVITY_*` including `ANTIGRAVITY_CSRF_TOKEN`, `ANTIGRAVITY_LS_ADDRESS`, and `ANTIGRAVITY_CONVERSATION_ID`, plus `AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP`) before spawning CLI workers, provider probes, `verify_commands`, `worktree.json` hooks, and `git`/`gh` commands, while preserving user CLI settings (`AGY_CLI_HOME`, `AGY_BIN`, `AGY_ACCOUNT`, `CODEX_HOME`, `OPENAI_API_KEY`) and leaving `process.env` intact for read-only MCP server host telemetry.
+- **Environment Isolation Regression Coverage (`server/test/providers.test.mjs`)**: Added unit tests (`testHostEnvIsolation`) and end-to-end MCP assertions verifying that mock `codex` workers and `verify_commands` receive zero leaked host-internal variables while preserving non-host environment variables.
+
 ## [0.8.2] - 2026-11-27
 
 ### Added
