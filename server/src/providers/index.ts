@@ -96,5 +96,12 @@ export {
 export { buildTakeoverCommand } from '../../shared/takeover.js';
 export { extractMentions } from '../mentions.js';
 export { isRateLimitOrQuotaError, pickRoutedTarget } from '../runner-routing.js';
-export { hydrateWorktree, loadWorktreeHooksConfig, snapshotWorktreeChanges, type SnapshotWorktreeResult } from '../worktree.js';
+export {
+  buildAugmentedEnv,
+  hydrateWorktree,
+  isHostInternalEnvKey,
+  loadWorktreeHooksConfig,
+  snapshotWorktreeChanges,
+  type SnapshotWorktreeResult,
+} from '../worktree.js';
 export { buildWorkerPrBody } from '../runner-merge.js';

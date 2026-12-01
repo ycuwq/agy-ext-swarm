@@ -18,6 +18,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import YAML from 'yaml';
 import {
   BUILTIN_MODEL_PRICING,
+  buildAugmentedEnv,
   buildDshSiblingCatalogOverlay,
   buildSpawnCommand,
   buildTakeoverCommand,
@@ -51,6 +52,7 @@ import {
   getProviderModels,
   hydrateWorktree,
   inferAgyModelCapabilities,
+  isHostInternalEnvKey,
   isRateLimitOrQuotaError,
   isValidObservedModelId,
   listDshModels,
@@ -1899,13 +1901,73 @@ if (prompt.includes('[CL_AGY_EMPTY_CONV_FAIL]')) {
   }
 }
 
+function testHostEnvIsolation() {
+  for (const hostKey of [
+    'ANTIGRAVITY_CSRF_TOKEN',
+    'ANTIGRAVITY_LS_ADDRESS',
+    'ANTIGRAVITY_CONVERSATION_ID',
+    'Antigravity_App_Data_Dir',
+    'AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP',
+  ]) {
+    assert.equal(isHostInternalEnvKey(hostKey), true, `Expected ${hostKey} to be flagged as host-internal`);
+  }
+  for (const safeKey of [
+    'AGY_CLI_HOME',
+    'AGY_BIN',
+    'AGY_ACCOUNT',
+    'CODEX_HOME',
+    'OPENAI_API_KEY',
+    'EXT_SWARM_AGENT',
+    'PATH',
+  ]) {
+    assert.equal(isHostInternalEnvKey(safeKey), false, `Expected ${safeKey} NOT to be flagged as host-internal`);
+  }
+
+  const baseEnv = {
+    PATH: '/custom/bin',
+    ANTIGRAVITY_CSRF_TOKEN: 'secret-csrf',
+    ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:45678',
+    ANTIGRAVITY_CONVERSATION_ID: 'conv-123',
+    Antigravity_App_Data_Dir: '/tmp/agy-app',
+    AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP: '1',
+    AGY_CLI_HOME: '/tmp/agy-cli',
+    AGY_BIN: '/usr/local/bin/agy',
+    CODEX_HOME: '/tmp/codex',
+    OPENAI_API_KEY: 'sk-test-preserved',
+    TO_BE_UNSET: 'remove-me',
+  };
+  const snapshotBefore = { ...baseEnv };
+  const built = buildAugmentedEnv(
+    {
+      EXT_SWARM_AGENT: 'worker-1',
+      TO_BE_UNSET: undefined,
+    },
+    baseEnv,
+  );
+
+  assert.deepEqual(baseEnv, snapshotBefore, 'buildAugmentedEnv must not mutate baseEnv');
+  assert.equal(built.ANTIGRAVITY_CSRF_TOKEN, undefined);
+  assert.equal(built.ANTIGRAVITY_LS_ADDRESS, undefined);
+  assert.equal(built.ANTIGRAVITY_CONVERSATION_ID, undefined);
+  assert.equal(built.Antigravity_App_Data_Dir, undefined);
+  assert.equal(built.AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP, undefined);
+  assert.equal(Object.hasOwn(built, 'TO_BE_UNSET'), false);
+  assert.equal(built.AGY_CLI_HOME, '/tmp/agy-cli');
+  assert.equal(built.AGY_BIN, '/usr/local/bin/agy');
+  assert.equal(built.CODEX_HOME, '/tmp/codex');
+  assert.equal(built.OPENAI_API_KEY, 'sk-test-preserved');
+  assert.equal(built.EXT_SWARM_AGENT, 'worker-1');
+  assert.ok(built.PATH?.includes('/custom/bin'), 'buildAugmentedEnv must preserve baseEnv PATH entries');
+}
+
 async function main() {
   testBuiltinAdapterParsers();
+  testHostEnvIsolation();
   testModelDiscovery();
   await testDshProfilePluginDetection();
   testMentionCodeSkipping();
   await testSnapshotWorktreeChanges();
-  console.log('[providers.test] Built-in, model discovery, dsh plugin check, mention/snapshot & custom adapter unit checks passed');
+  console.log('[providers.test] Built-in, env isolation, model discovery, dsh plugin check, mention/snapshot & custom adapter unit checks passed');
 
   const tempRoot = realpathSync(mkdtempSync(join(tmpdir(), 'agy-ext-swarm-providers-')));
   const repoDir = join(tempRoot, 'repo');
@@ -7586,6 +7648,23 @@ async function testSecurityScopeAndResetUnitAndMcp(tempRoot) {
 
   // 2. scope_mode="warn", verify_timeout_seconds, downstream outOfScopeFiles context, and reset_session
   const secArgvLog = join(secRoot, 'sec-argv.jsonl');
+  const secVerifyEnvLog = join(secRoot, 'sec-verify-env.json');
+  const secVerifyEnvScript = join(secRoot, 'verify-env-check.mjs');
+  writeFileSync(
+    secVerifyEnvScript,
+    `import { writeFileSync } from 'node:fs';
+const leakedHostKeys = Object.keys(process.env).filter(
+  (k) => /^ANTIGRAVITY_/i.test(k) || k.toUpperCase() === 'AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP',
+);
+writeFileSync(
+  ${JSON.stringify(secVerifyEnvLog)},
+  JSON.stringify({ leakedHostKeys, safeEnvCheck: process.env.CODEX_SAFE_ENV_CHECK }),
+  'utf8',
+);
+if (leakedHostKeys.length > 0) process.exit(1);
+`,
+    'utf8',
+  );
   const mockCodexSec = writeExecutableNodeScript(
     secBin,
     'codex-sec',
@@ -7595,7 +7674,20 @@ import { join } from 'node:path';
 let prompt = '';
 for await (const c of process.stdin) prompt += c;
 const args = process.argv.slice(2);
-appendFileSync(${JSON.stringify(secArgvLog)}, JSON.stringify({ args, prompt }) + '\\n', 'utf8');
+const leakedHostKeys = Object.keys(process.env).filter(
+  (k) => /^ANTIGRAVITY_/i.test(k) || k.toUpperCase() === 'AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP',
+);
+appendFileSync(
+  ${JSON.stringify(secArgvLog)},
+  JSON.stringify({
+    args,
+    prompt,
+    leakedHostKeys,
+    safeEnvCheck: process.env.CODEX_SAFE_ENV_CHECK,
+    extAgent: process.env.EXT_SWARM_AGENT,
+  }) + '\\n',
+  'utf8',
+);
 if (prompt.includes('[EDIT_WARN]') && !args.includes('resume')) {
   writeFileSync(join(process.cwd(), 'allowed.txt'), 'updated allowed\\n', 'utf8');
   writeFileSync(join(process.cwd(), 'stray-warn.md'), 'extra note\\n', 'utf8');
@@ -7612,6 +7704,11 @@ console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, 
     args: [DIST_INDEX, `--data-dir=${secData}`, `--plugin-root=${PLUGIN_ROOT}`],
     env: {
       ...process.env,
+      ANTIGRAVITY_CSRF_TOKEN: 'host-csrf-secret',
+      ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:45678',
+      ANTIGRAVITY_CONVERSATION_ID: 'conv-host-secret',
+      AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP: '1',
+      CODEX_SAFE_ENV_CHECK: 'preserved',
       PATH: `${secBin}${delimiter}${dirname(process.execPath)}${delimiter}${process.env.PATH || ''}`,
     },
     stderr: 'pipe',
@@ -7642,7 +7739,7 @@ console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, 
           workspace: 'worktree',
           allowed_files: ['allowed.txt'],
           scope_mode: 'warn',
-          verify_commands: ['node -e "process.exit(0)"'],
+          verify_commands: [`"${process.execPath}" "${secVerifyEnvScript}"`],
           auto_verify: true,
           verify_timeout_seconds: 120,
           max_verify_retries: 2,
@@ -7695,6 +7792,15 @@ console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, 
       .split('\n')
       .filter(Boolean)
       .map((l) => JSON.parse(l));
+    const writerRec = secRecs.find((r) => r.prompt.includes('[EDIT_WARN]'));
+    assert.ok(writerRec, 'Expected codex warn-writer invocation log');
+    assert.deepEqual(writerRec.leakedHostKeys, [], 'External codex worker must not inherit Antigravity host env vars');
+    assert.equal(writerRec.safeEnvCheck, 'preserved');
+    assert.equal(writerRec.extAgent, 'warn-writer');
+    assert.equal(existsSync(secVerifyEnvLog), true, 'verify_commands env check script must run');
+    const verifyEnvRec = JSON.parse(readFileSync(secVerifyEnvLog, 'utf8'));
+    assert.deepEqual(verifyEnvRec.leakedHostKeys, [], 'verify_commands must not inherit Antigravity host env vars');
+    assert.equal(verifyEnvRec.safeEnvCheck, 'preserved');
     const revRec = secRecs.find((r) => r.prompt.includes('[REV_WARN]'));
     assert.ok(revRec?.prompt.includes('outOfScopeFiles: stray-warn.md'), 'Downstream reviewer prompt must include outOfScopeFiles');
 

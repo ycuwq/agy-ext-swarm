@@ -20,12 +20,28 @@ export {
 
 const execFileAsync = promisify(execFile);
 
-export function buildAugmentedEnv(extra?: Record<string, string | undefined>): NodeJS.ProcessEnv {
+/**
+ * Returns true for Antigravity host-internal environment variables (e.g. local LS
+ * address, CSRF token, conversation IDs) that must not leak to child processes.
+ */
+export function isHostInternalEnvKey(key: string): boolean {
+  const upper = key.toUpperCase();
+  return upper.startsWith('ANTIGRAVITY_') || upper === 'AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP';
+}
+
+/**
+ * Builds a child-process environment from `baseEnv`, stripping Antigravity
+ * host-internal variables, applying explicit `extra` overrides, and augmenting PATH.
+ */
+export function buildAugmentedEnv(
+  extra?: Record<string, string | undefined>,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
   const pathKey =
     process.platform === 'win32'
-      ? Object.keys(process.env).find((k) => k.toLowerCase() === 'path') || 'PATH'
+      ? Object.keys(baseEnv).find((k) => k.toLowerCase() === 'path') || 'PATH'
       : 'PATH';
-  const existingPath = process.env[pathKey] || '';
+  const existingPath = baseEnv[pathKey] || '';
   const parts = existingPath.split(delimiter).filter(Boolean);
   if (process.platform !== 'win32') {
     const home = homedir();
@@ -43,11 +59,22 @@ export function buildAugmentedEnv(extra?: Record<string, string | undefined>): N
     }
   }
   const joinedPath = parts.join(delimiter);
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    ...extra,
-    PATH: joinedPath,
-  };
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (value !== undefined && !isHostInternalEnvKey(key)) {
+      env[key] = value;
+    }
+  }
+  if (extra) {
+    for (const [key, value] of Object.entries(extra)) {
+      if (value === undefined) {
+        delete env[key];
+      } else {
+        env[key] = value;
+      }
+    }
+  }
+  env.PATH = joinedPath;
   if (pathKey !== 'PATH') {
     env[pathKey] = joinedPath;
   }
