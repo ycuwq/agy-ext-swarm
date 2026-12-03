@@ -4,6 +4,17 @@ All notable changes to **AGY Ext Swarm** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.4] - 2026-12-03
+
+### Added
+
+- **`dsh` Headless Credential Readiness Diagnostics & Runtime Error Hints (`server/src/models/dsh-diagnostics.ts`, `server/src/providers/config.ts`, `server/src/runner-routing.ts`)**: Added `checkDshProfileCredentialReadiness`, POSIX `.credentials.yaml` `0600` permission verification (with mode-aware snapshot cache invalidation), `.env` parsing and empty-env shadowing detection, and actionable `enrichDshFailureReason` hints for `MISSING_CREDENTIAL`, `ACCOUNT_SIGN_IN_REQUIRED`, and `credentials-local` permission errors.
+- **Opt-In `dsh` Stored Credentials Toggle & Settings Env Editor (`server/src/providers/dsh.ts`, `server/src/providers/config-store.ts`, `server/ui/settings-view.ts`, `server/ui/format.ts`)**: Added `useStoredCredentials` opt-in (`--patch` overlay restoring `credentials`, `authorization`, and `deepseek-account` without modifying disk profiles; stripped from untrusted repo-level `.agy-ext-swarm/providers.json`), plus `dsh` Settings UI checkbox and `env` editor (supporting pasted `export KEY=VALUE` lines).
+
+### Fixed
+
+- **Built-In `deepseek-account` Recognition & Default Model Patch Safety (`server/src/models/dsh-catalog.ts`, `server/src/providers/dsh.ts`, `server/ui/helpers.ts`)**: Recognized `deepseek-account` as a built-in provider, fixed `inferEntryBaseProvider` for `llm-deepseek-account`, omitted empty `agent-default-model` overlays in `writeModelPatch`, fell back to `deepseek-flash` when overriding to a different built-in provider with `model: "default"`, and expanded unit tests (`server/test/providers.test.mjs`) and documentation (`README.md`, `README.zh-CN.md`, `skills/agy-ext-swarm/references/advanced.md`).
+
 ## [0.8.3] - 2026-12-01
 
 ### Security
