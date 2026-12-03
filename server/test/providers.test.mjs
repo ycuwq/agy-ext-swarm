@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -27,6 +28,7 @@ import {
   calcModelCost,
   checkDshModelCatalogReadiness,
   checkDshProfileCatalogPlugins,
+  checkDshProfileCredentialReadiness,
   checkDshProfileProviderPlugin,
   collectUnpricedModels,
   convertCurrency,
@@ -39,6 +41,7 @@ import {
   detectGeminiModels,
   discoverProviderModels,
   dshAdapter,
+  enrichDshFailureReason,
   expandTemplateArgs,
   extractMentions,
   formatDshQualifiedModel,
@@ -69,6 +72,7 @@ import {
   pickRoutedTarget,
   quoteWinCmdArg,
   resolveModelPricing,
+  resolveProviderAdapter,
   saveProviderConfigPatch,
   snapshotWorktreeChanges,
   testProviderConnection,
@@ -8051,7 +8055,485 @@ console.log(JSON.stringify({ type: 'final', text: '@coordinator [done] custom ok
     await secClient.close().catch(() => {});
   }
 
+  await testDshCredentialsAndAccountDiagnostics();
   await testClosedLoopEnhancementsE2E();
+}
+
+async function testDshCredentialsAndAccountDiagnostics() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agy-ext-swarm-dsh-creds-')));
+  const prevDshHome = process.env.DSH_HOME;
+  const prevApiKey = process.env.DEEPSEEK_API_KEY;
+  try {
+    const dshHome = join(root, 'dsh-home');
+    const headlessDir = join(dshHome, 'profiles', 'headless');
+    mkdirSync(headlessDir, { recursive: true });
+    writeFileSync(
+      join(headlessDir, 'package.json'),
+      JSON.stringify({
+        name: 'dsh-profile-headless',
+        private: true,
+        dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-headless'] } },
+      }),
+      'utf8',
+    );
+    writeFileSync(join(headlessDir, 'cordis.patch.yml'), '[]\n', 'utf8');
+    process.env.DSH_HOME = dshHome;
+    delete process.env.DEEPSEEK_API_KEY;
+
+    // 1. Built-in deepseek-account recognition
+    assert.deepEqual(parseDshQualifiedModel('deepseek-account/deepseek-chat'), {
+      modelProvider: 'deepseek-account',
+      model: 'deepseek-chat',
+      qualified: true,
+    });
+    assert.equal(checkDshProfileProviderPlugin('headless', 'deepseek-account').ok, true);
+
+    const acctProfileDir = join(dshHome, 'profiles', 'acct-test');
+    mkdirSync(acctProfileDir, { recursive: true });
+    writeFileSync(
+      join(acctProfileDir, 'cordis.patch.yml'),
+      [
+        '- id: llm-deepseek-account',
+        '  name: "@deepseek-ai/dsh-llm-deepseek-account"',
+        '  config:',
+        '    lastCatalog:',
+        '      - id: deepseek-reasoner',
+      ].join('\n'),
+      'utf8',
+    );
+    const acctCatalog = listDshModels('acct-test');
+    assert.ok(
+      acctCatalog.models.some((m) => m.provider === 'deepseek-account' && m.id === 'deepseek-reasoner'),
+      'llm-deepseek-account must infer provider "deepseek-account" instead of "deepseek-official"',
+    );
+
+    // 2. useStoredCredentials --patch emission & omission of empty agent-default-model
+    const patchesDir = join(root, 'patches');
+    const invCredsOnly = dshAdapter.buildInvocation({
+      prompt: 'check creds patch',
+      workerName: 'w-creds-only',
+      cwd: root,
+      model: 'default',
+      useStoredCredentials: true,
+      permissionMode: 'read-only',
+      profile: 'headless',
+      swarmDir: root,
+      patchesDir,
+      boardCli: '/tmp/ext-board.mjs',
+    });
+    assert.ok(invCredsOnly.args.includes('--patch'));
+    assert.ok(
+      invCredsOnly.args.indexOf('--patch') < invCredsOnly.args.indexOf('--json'),
+      '--patch must precede --json',
+    );
+    assert.ok(
+      invCredsOnly.args.includes('--approval-policy') &&
+        invCredsOnly.args[invCredsOnly.args.indexOf('--approval-policy') + 1] === 'never',
+      'dsh must always pass --approval-policy never',
+    );
+    const credsOnlyPatch = YAML.parse(readFileSync(join(patchesDir, 'w-creds-only.yml'), 'utf8'));
+    assert.deepEqual(credsOnlyPatch, [
+      { id: 'credentials', disabled: false },
+      { id: 'authorization', disabled: false },
+      { id: 'deepseek-account', disabled: false },
+    ]);
+
+    const invAcctModel = dshAdapter.buildInvocation({
+      prompt: 'check acct model patch',
+      workerName: 'w-acct-model',
+      cwd: root,
+      model: 'deepseek-account/deepseek-chat',
+      useStoredCredentials: true,
+      permissionMode: 'read-only',
+      profile: 'headless',
+      swarmDir: root,
+      patchesDir,
+      boardCli: '/tmp/ext-board.mjs',
+    });
+    assert.ok(invAcctModel.args.includes('--patch'));
+    const acctPatch = YAML.parse(readFileSync(join(patchesDir, 'w-acct-model.yml'), 'utf8'));
+    assert.equal(acctPatch.length, 4);
+    assert.deepEqual(acctPatch[0], {
+      id: 'agent-default-model',
+      name: '@deepseek-ai/dsh-agent-default-model',
+      config: { provider: 'deepseek-account', model: 'deepseek-chat' },
+    });
+    assert.deepEqual(acctPatch.slice(1), [
+      { id: 'credentials', disabled: false },
+      { id: 'authorization', disabled: false },
+      { id: 'deepseek-account', disabled: false },
+    ]);
+
+    // Default model + modelProvider: deepseek-account should emit agent-default-model with deepseek-flash
+    const invAcctDefaultModel = dshAdapter.buildInvocation({
+      prompt: 'check acct default model patch',
+      workerName: 'w-acct-default',
+      cwd: root,
+      model: 'default',
+      modelProvider: 'deepseek-account',
+      useStoredCredentials: true,
+      permissionMode: 'read-only',
+      profile: 'headless',
+      swarmDir: root,
+      patchesDir,
+      boardCli: '/tmp/ext-board.mjs',
+    });
+    assert.ok(invAcctDefaultModel.args.includes('--patch'));
+    const acctDefaultPatch = YAML.parse(readFileSync(join(patchesDir, 'w-acct-default.yml'), 'utf8'));
+    assert.equal(acctDefaultPatch.length, 4);
+    assert.deepEqual(acctDefaultPatch[0], {
+      id: 'agent-default-model',
+      name: '@deepseek-ai/dsh-agent-default-model',
+      config: { provider: 'deepseek-account', model: 'deepseek-flash' },
+    });
+
+    // Default model + modelProvider: deepseek-official (matches dsh-base) must NOT emit agent-default-model
+    dshAdapter.buildInvocation({
+      prompt: 'check official default model patch',
+      workerName: 'w-official-default',
+      cwd: root,
+      model: 'default',
+      modelProvider: 'deepseek-official',
+      useStoredCredentials: true,
+      permissionMode: 'read-only',
+      profile: 'headless',
+      swarmDir: root,
+      patchesDir,
+      boardCli: '/tmp/ext-board.mjs',
+    });
+    const officialDefaultPatch = YAML.parse(
+      readFileSync(join(patchesDir, 'w-official-default.yml'), 'utf8'),
+    );
+    assert.deepEqual(officialDefaultPatch, [
+      { id: 'credentials', disabled: false },
+      { id: 'authorization', disabled: false },
+      { id: 'deepseek-account', disabled: false },
+    ]);
+
+    // 3. Config persistence, applyBuiltinOverride propagation, and repo stripping
+    const binDir = join(root, 'bin');
+    mkdirSync(binDir, { recursive: true });
+    const fakeDsh = writeExecutableNodeScript(
+      binDir,
+      'fake-dsh',
+      `if (process.argv.includes('--version') || process.argv.includes('-v')) { console.log('0.2.2-rc.5'); process.exit(0); }`,
+    );
+    const dataDir = join(root, 'data');
+    mkdirSync(dataDir, { recursive: true });
+
+    const savedOn = saveProviderConfigPatch(dataDir, {
+      upsertProviders: [
+        { id: 'dsh', config: { command: fakeDsh, useStoredCredentials: true } },
+        { id: 'codex', config: { useStoredCredentials: true } },
+      ],
+    });
+    assert.equal(savedOn.providers?.dsh?.useStoredCredentials, true);
+    assert.equal(savedOn.providers?.codex?.useStoredCredentials, undefined);
+
+    const resolvedDsh = resolveProviderAdapter('dsh', undefined, dataDir);
+    const invFromCfg = resolvedDsh.buildInvocation({
+      prompt: 'from config',
+      workerName: 'w-from-cfg',
+      cwd: root,
+      model: 'default',
+      permissionMode: 'read-only',
+      profile: 'headless',
+      swarmDir: root,
+      patchesDir,
+      boardCli: '/tmp/ext-board.mjs',
+    });
+    assert.ok(invFromCfg.args.includes('--patch'));
+
+    const savedOff = saveProviderConfigPatch(dataDir, {
+      upsertProvider: { id: 'dsh', config: { command: fakeDsh, useStoredCredentials: false } },
+    });
+    assert.equal(savedOff.providers?.dsh?.useStoredCredentials, undefined);
+
+    // Repo-level .agy-ext-swarm/providers.json MUST NOT grant useStoredCredentials
+    const repoRoot = join(root, 'untrusted-repo');
+    mkdirSync(join(repoRoot, '.agy-ext-swarm'), { recursive: true });
+    writeFileSync(
+      join(repoRoot, '.agy-ext-swarm', 'providers.json'),
+      JSON.stringify({ providers: { dsh: { useStoredCredentials: true } } }),
+      'utf8',
+    );
+    const repoSnap = getProviderConfigSnapshot(dataDir, repoRoot, 'headless', {
+      bypassCache: true,
+      checkDshPlugins: false,
+    });
+    const repoDshDesc = repoSnap.providers.find((p) => p.id === 'dsh');
+    assert.equal(repoDshDesc?.useStoredCredentials, undefined);
+    const repoAdapter = resolveProviderAdapter('dsh', undefined, dataDir, repoRoot);
+    const invRepo = repoAdapter.buildInvocation({
+      prompt: 'repo stripped',
+      workerName: 'w-repo-stripped',
+      cwd: root,
+      model: 'default',
+      permissionMode: 'read-only',
+      profile: 'headless',
+      swarmDir: root,
+      patchesDir,
+      boardCli: '/tmp/ext-board.mjs',
+    });
+    assert.equal(invRepo.args.includes('--patch'), false);
+
+    // 4. checkDshProfileCredentialReadiness & testProviderConnection & getProviderConfigSnapshot
+    const missingRes = checkDshProfileCredentialReadiness({
+      profile: 'headless',
+      modelProvider: 'deepseek-official',
+      env: {},
+    });
+    assert.equal(missingRes.ok, false);
+    assert.equal(missingRes.status, 'missing-api-key');
+
+    // Empty env var shadows ~/.dsh/.env fallback
+    const dshDotEnv = join(dshHome, '.env');
+    writeFileSync(dshDotEnv, 'DEEPSEEK_API_KEY=sk-from-dotenv-secret\n', 'utf8');
+    const shadowedRes = checkDshProfileCredentialReadiness({
+      profile: 'headless',
+      modelProvider: 'deepseek-official',
+      env: { DEEPSEEK_API_KEY: '' },
+    });
+    assert.equal(shadowedRes.ok, false);
+    assert.equal(shadowedRes.status, 'missing-api-key');
+    assert.match(shadowedRes.warning || '', /empty DEEPSEEK_API_KEY/i);
+    assert.equal(shadowedRes.warning?.includes('sk-from-dotenv-secret'), false);
+
+    // Unset env var uses ~/.dsh/.env fallback, while empty quotes + trailing comment must NOT count as non-empty
+    writeFileSync(dshDotEnv, 'DEEPSEEK_API_KEY="" # placeholder\n', 'utf8');
+    const emptyQuotedDotEnv = checkDshProfileCredentialReadiness({
+      profile: 'headless',
+      modelProvider: 'deepseek-official',
+      env: {},
+    });
+    assert.equal(emptyQuotedDotEnv.ok, false);
+    assert.equal(emptyQuotedDotEnv.status, 'missing-api-key');
+
+    writeFileSync(dshDotEnv, 'export\tDEEPSEEK_API_KEY="sk-tab-secret" # comment\n', 'utf8');
+    const dotEnvReady = checkDshProfileCredentialReadiness({
+      profile: 'headless',
+      modelProvider: 'deepseek-official',
+      env: {},
+    });
+    assert.equal(dotEnvReady.ok, true);
+    assert.equal(dotEnvReady.status, 'ready');
+    rmSync(dshDotEnv, { force: true });
+
+    // Env var supplied directly
+    const envReady = checkDshProfileCredentialReadiness({
+      profile: 'headless',
+      modelProvider: 'deepseek-official',
+      env: { DEEPSEEK_API_KEY: 'sk-from-env-secret' },
+    });
+    assert.equal(envReady.ok, true);
+
+    // deepseek-account disabled by default in headless
+    const acctMissing = checkDshProfileCredentialReadiness({
+      profile: 'headless',
+      modelProvider: 'deepseek-account',
+      env: {},
+    });
+    assert.equal(acctMissing.ok, false);
+    assert.equal(acctMissing.status, 'account-disabled-in-headless');
+    assert.match(acctMissing.warning || '', /ACCOUNT_SIGN_IN_REQUIRED/);
+
+    // Stored credentials enabled for deepseek-official without .credentials.yaml still warns missing-api-key
+    const missingCredYamlRes = checkDshProfileCredentialReadiness({
+      profile: 'headless',
+      modelProvider: 'deepseek-official',
+      useStoredCredentials: true,
+      env: {},
+    });
+    assert.equal(missingCredYamlRes.ok, false);
+    assert.equal(missingCredYamlRes.status, 'missing-api-key');
+    assert.match(missingCredYamlRes.warning || '', /\.credentials\.yaml does not exist/);
+
+    // Enabling useStoredCredentials resolves deepseek-account immediately and deepseek-official once .credentials.yaml exists
+    assert.equal(
+      checkDshProfileCredentialReadiness({
+        profile: 'headless',
+        modelProvider: 'deepseek-account',
+        useStoredCredentials: true,
+        env: {},
+      }).ok,
+      true,
+    );
+
+    // POSIX .credentials.yaml 0644 permission warning -> 0600 passes for both providers
+    const credYamlPath = join(dshHome, '.credentials.yaml');
+    writeFileSync(credYamlPath, 'version: 1\nrefs: {}\n', 'utf8');
+    if (process.platform !== 'win32') {
+      chmodSync(credYamlPath, 0o644);
+      const badPerm = checkDshProfileCredentialReadiness({
+        profile: 'headless',
+        modelProvider: 'deepseek-account',
+        useStoredCredentials: true,
+        env: {},
+      });
+      assert.equal(badPerm.ok, false);
+      assert.equal(badPerm.status, 'credentials-file-permissions');
+      assert.match(badPerm.warning || '', /chmod 600/);
+
+      chmodSync(credYamlPath, 0o600);
+      const goodPerm = checkDshProfileCredentialReadiness({
+        profile: 'headless',
+        modelProvider: 'deepseek-account',
+        useStoredCredentials: true,
+        env: {},
+      });
+      assert.equal(goodPerm.ok, true);
+    }
+    assert.equal(
+      checkDshProfileCredentialReadiness({
+        profile: 'headless',
+        modelProvider: 'deepseek-official',
+        useStoredCredentials: true,
+        env: {},
+      }).ok,
+      true,
+    );
+
+    // Direct cordis.patch.yml opt-in + custom llm-deepseek.config.apiKeyEnv
+    const headlessPatchPath = join(headlessDir, 'cordis.patch.yml');
+    writeFileSync(
+      headlessPatchPath,
+      [
+        '- id: credentials',
+        '  disabled: false',
+        '- id: authorization',
+        '  disabled: false',
+        '- id: deepseek-account',
+        '  disabled: false',
+      ].join('\n'),
+      'utf8',
+    );
+    assert.equal(
+      checkDshProfileCredentialReadiness({
+        profile: 'headless',
+        modelProvider: 'deepseek-account',
+        env: {},
+      }).ok,
+      true,
+    );
+    writeFileSync(
+      headlessPatchPath,
+      ['- id: llm-deepseek', '  config:', '    apiKeyEnv: CUSTOM_DS_KEY'].join('\n'),
+      'utf8',
+    );
+    assert.equal(
+      checkDshProfileCredentialReadiness({
+        profile: 'headless',
+        modelProvider: 'deepseek-official',
+        env: { DEEPSEEK_API_KEY: 'ignored' },
+      }).ok,
+      false,
+    );
+    assert.equal(
+      checkDshProfileCredentialReadiness({
+        profile: 'headless',
+        modelProvider: 'deepseek-official',
+        env: { CUSTOM_DS_KEY: 'sk-custom' },
+      }).ok,
+      true,
+    );
+    writeFileSync(headlessPatchPath, '[]\n', 'utf8');
+
+    // Snapshot & testProviderConnection warnings vs checkDshPlugins: false
+    const aiCodingSnap = getProviderConfigSnapshot(dataDir, undefined, 'headless', {
+      bypassCache: true,
+      checkDshPlugins: false,
+    });
+    assert.equal(
+      aiCodingSnap.providers.find((p) => p.id === 'dsh')?.warnings?.length ?? 0,
+      0,
+      'checkDshPlugins: false must keep zero warnings',
+    );
+    const settingsSnapWarn = getProviderConfigSnapshot(dataDir, undefined, 'headless', {
+      bypassCache: true,
+      checkDshPlugins: true,
+    });
+    assert.ok(
+      settingsSnapWarn.providers
+        .find((p) => p.id === 'dsh')
+        ?.warnings?.some((w) => w.includes('MISSING_CREDENTIAL')),
+      'checkDshPlugins: true must warn on missing DEEPSEEK_API_KEY for default deepseek-official',
+    );
+    const connMissingCred = await testProviderConnection('dsh', dataDir, undefined, 'headless');
+    assert.equal(connMissingCred.ok, true);
+    assert.ok(
+      connMissingCred.warnings?.some((w) => w.includes('MISSING_CREDENTIAL')),
+      `testProviderConnection must include MISSING_CREDENTIAL warning, got: ${JSON.stringify(connMissingCred.warnings)}`,
+    );
+
+    saveProviderConfigPatch(dataDir, {
+      upsertProvider: { id: 'dsh', config: { command: fakeDsh, useStoredCredentials: true } },
+    });
+    const connStoredCreds = await testProviderConnection('dsh', dataDir, undefined, 'headless');
+    assert.equal(connStoredCreds.ok, true);
+    assert.match(connStoredCreds.details, /stored credentials enabled via --patch/);
+    assert.equal(
+      connStoredCreds.warnings?.some((w) => w.includes('MISSING_CREDENTIAL')) ?? false,
+      false,
+    );
+
+    if (process.platform !== 'win32') {
+      chmodSync(credYamlPath, 0o644);
+      const snapBadMode = getProviderConfigSnapshot(dataDir, undefined, 'headless', {
+        bypassCache: false,
+        checkDshPlugins: true,
+      });
+      assert.ok(
+        snapBadMode.providers.find((p) => p.id === 'dsh')?.warnings?.some((w) => w.includes('chmod 600')),
+        'Snapshot must surface chmod 600 warning for 0644 .credentials.yaml',
+      );
+      chmodSync(credYamlPath, 0o600);
+      const snapFixedMode = getProviderConfigSnapshot(dataDir, undefined, 'headless', {
+        bypassCache: false,
+        checkDshPlugins: true,
+      });
+      assert.equal(
+        snapFixedMode.providers.find((p) => p.id === 'dsh')?.warnings?.some((w) => w.includes('chmod 600')) ?? false,
+        false,
+        'chmod 600 must invalidate cached snapshot via mode token',
+      );
+    }
+
+    // 5. enrichDshFailureReason hints
+    const missingHint = enrichDshFailureReason(
+      'MISSING_CREDENTIAL: no API key for provider route "deepseek-official"; store MY_CUSTOM_API_KEY through the credentials service',
+      'headless',
+    );
+    assert.match(missingHint, /Hint:/);
+    assert.match(missingHint, /MY_CUSTOM_API_KEY/);
+    assert.match(missingHint, /useStoredCredentials/);
+
+    const missingGenericHint = enrichDshFailureReason(
+      'MISSING_CREDENTIAL: failed to export the key',
+      'headless',
+    );
+    assert.match(missingGenericHint, /Set DEEPSEEK_API_KEY in/);
+    assert.equal(missingGenericHint.includes('Set the in'), false);
+
+    const acctHint = enrichDshFailureReason(
+      'ACCOUNT_SIGN_IN_REQUIRED: Sign in to DeepSeek to use the account provider.',
+      'headless',
+    );
+    assert.match(acctHint, /Hint:/);
+    assert.match(acctHint, /deepseek-account/);
+
+    const permHint = enrichDshFailureReason(
+      'credentials-local: /tmp/.credentials.yaml is readable beyond its owner (mode 644)',
+      'headless',
+    );
+    assert.match(permHint, /Hint:/);
+    assert.match(permHint, /chmod 600/);
+  } finally {
+    if (prevDshHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = prevDshHome;
+    if (prevApiKey === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = prevApiKey;
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
 }
 
 main().catch((err) => {

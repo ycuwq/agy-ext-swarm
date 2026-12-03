@@ -1,5 +1,8 @@
 import {
   formatDshQualifiedModel,
+  getDshAccountSignInHint,
+  getDshCredentialsPermissionsHint,
+  getDshMissingCredentialHint,
   getDshNoAdapterHint,
   getDshUnknownModelHint,
   parseDshQualifiedModel,
@@ -81,6 +84,22 @@ export function enrichDshFailureReason(
       unknownModelMatch[1].trim(),
       unknownModelMatch[2].trim(),
     )}`;
+  }
+
+  if (/MISSING_CREDENTIAL/i.test(reasonDetail)) {
+    const envMatch =
+      /\bstore\s+([A-Z][A-Z0-9_]{2,})\s+through\b/.exec(reasonDetail) ||
+      /\bexport\s+([A-Z][A-Z0-9_]{2,})\b/.exec(reasonDetail) ||
+      /\b([A-Z][A-Z0-9_]*_API_KEY)\b/.exec(reasonDetail);
+    return `${reasonDetail} | Hint: ${getDshMissingCredentialHint(profile, envMatch?.[1])}`;
+  }
+
+  if (/ACCOUNT_SIGN_IN_REQUIRED|Sign in to DeepSeek to use the account provider/i.test(reasonDetail)) {
+    return `${reasonDetail} | Hint: ${getDshAccountSignInHint(profile)}`;
+  }
+
+  if (/credentials-local:.*readable beyond its owner/i.test(reasonDetail)) {
+    return `${reasonDetail} | Hint: ${getDshCredentialsPermissionsHint()}`;
   }
 
   return reasonDetail;

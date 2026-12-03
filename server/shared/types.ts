@@ -30,6 +30,7 @@ export interface ProviderEntryConfig {
   models?: string[];
   profile?: string;
   modelProvider?: string;
+  useStoredCredentials?: boolean;
   args?: string[];
   resumeArgs?: string[];
   listModelsArgs?: string[];
@@ -160,6 +161,7 @@ export interface ProviderDescriptor {
   profile?: string;
   configuredProfile?: string;
   modelProvider?: string;
+  useStoredCredentials?: boolean;
   hasOverride: boolean;
   args?: string[];
   resumeArgs?: string[];

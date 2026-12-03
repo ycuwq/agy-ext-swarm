@@ -146,6 +146,7 @@ export const ProviderEntryConfigInputSchema = z.object({
   models: z.array(z.string()).optional(),
   profile: z.string().optional(),
   modelProvider: z.string().optional(),
+  useStoredCredentials: z.boolean().optional(),
   args: z.array(z.string()).optional(),
   resumeArgs: z.array(z.string()).optional(),
   listModelsArgs: z.array(z.string()).optional(),

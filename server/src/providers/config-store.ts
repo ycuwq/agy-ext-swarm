@@ -102,6 +102,9 @@ function sanitizeEntryConfig(raw: unknown): ProviderEntryConfig | undefined {
   if (typeof rec.modelProvider === 'string' && rec.modelProvider.trim()) {
     cfg.modelProvider = rec.modelProvider.trim();
   }
+  if (typeof rec.useStoredCredentials === 'boolean') {
+    cfg.useStoredCredentials = rec.useStoredCredentials;
+  }
   if (Array.isArray(rec.args)) {
     cfg.args = rec.args.map((s) => String(s));
   }
@@ -136,6 +139,7 @@ export function hasMeaningfulEntryConfig(cfg: ProviderEntryConfig | undefined): 
       (cfg.models && cfg.models.length > 0) ||
       cfg.profile ||
       cfg.modelProvider ||
+      cfg.useStoredCredentials === true ||
       (cfg.args && cfg.args.length > 0) ||
       (cfg.resumeArgs && cfg.resumeArgs.length > 0) ||
       (cfg.listModelsArgs && cfg.listModelsArgs.length > 0) ||
@@ -387,6 +391,7 @@ export function mergeProvidersConfig(dataDir: string, repoRoot?: string): Merged
       resumeArgs: _resumeArgs,
       listModelsArgs: _listModelsArgs,
       env: _env,
+      useStoredCredentials: _useStoredCredentials,
       ...safeFields
     } = rawCfg;
     merged[id] = { ...merged[id], ...safeFields };
@@ -472,7 +477,11 @@ export function applyBuiltinOverride(
     command: override.command?.trim() || base.command,
     defaultModel: override.defaultModel?.trim() || base.defaultModel,
     buildInvocation(ctx) {
-      const inv = base.buildInvocation.call(overridden, ctx);
+      const effectiveCtx =
+        override.useStoredCredentials === true && ctx.useStoredCredentials === undefined
+          ? { ...ctx, useStoredCredentials: true }
+          : ctx;
+      const inv = base.buildInvocation.call(overridden, effectiveCtx);
       if (mergedEnv) {
         inv.env = { ...mergedEnv, ...(inv.env || {}) };
       }
@@ -647,6 +656,9 @@ export function persistProviderConfigPatch(
         }
         if (id === 'dsh' && sanitized.profile === 'headless') {
           delete sanitized.profile;
+        }
+        if (id !== 'dsh' || sanitized.useStoredCredentials === false) {
+          delete sanitized.useStoredCredentials;
         }
         if (id !== 'dsh' && builtinBase.defaultModel && sanitized.defaultModel === builtinBase.defaultModel) {
           delete sanitized.defaultModel;

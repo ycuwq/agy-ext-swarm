@@ -1,10 +1,13 @@
 import { join } from 'node:path';
 import { sanitizeReasoningEffort } from '../../shared/model-options.js';
 import {
+  DSH_STORED_CREDENTIALS_OVERLAY_ENTRIES,
   buildDshSiblingCatalogOverlay,
+  isBuiltinDshModelProvider,
   listDshModels,
   parseDshQualifiedModel,
   writeModelPatch,
+  type DshPatchOverlayEntry,
 } from '../models.js';
 import {
   isValidObservedModelId,
@@ -49,20 +52,37 @@ export const dshAdapter: CliProviderAdapter = {
       modelForPatch && modelForPatch !== 'default'
         ? buildDshSiblingCatalogOverlay(ctx.profile, overrideProvider, modelForPatch)
         : undefined;
-    if (
+    const effectiveBaseProvider = catalog.defaultProvider || 'deepseek-official';
+    const builtinProviderChanged = Boolean(
+      overrideProvider &&
+        isBuiltinDshModelProvider(overrideProvider) &&
+        overrideProvider.toLowerCase() !== effectiveBaseProvider.toLowerCase(),
+    );
+    const effectiveModelForPatch =
+      requestedModel && requestedModel !== 'default'
+        ? requestedModel
+        : builtinProviderChanged
+          ? 'deepseek-flash'
+          : modelForPatch;
+    const needsModelPatch = Boolean(
       requestedEffort ||
-      catalogOverlay ||
-      (requestedModel &&
-        requestedModel !== 'default' &&
-        (fromSiblingCatalog || requestedModel !== catalog.defaultModel || providerChanged))
-    ) {
+        catalogOverlay ||
+        builtinProviderChanged ||
+        (requestedModel &&
+          requestedModel !== 'default' &&
+          (fromSiblingCatalog || requestedModel !== catalog.defaultModel || providerChanged)),
+    );
+    const extraEntries: DshPatchOverlayEntry[] = [];
+    if (catalogOverlay) extraEntries.push(catalogOverlay);
+    if (ctx.useStoredCredentials) extraEntries.push(...DSH_STORED_CREDENTIALS_OVERLAY_ENTRIES);
+    if (needsModelPatch || extraEntries.length > 0) {
       const patchPath = join(ctx.patchesDir, `${ctx.workerName}.yml`);
       writeModelPatch(
         patchPath,
-        overrideProvider,
-        modelForPatch,
-        catalogOverlay ? [catalogOverlay] : undefined,
-        requestedEffort,
+        needsModelPatch ? overrideProvider : undefined,
+        needsModelPatch ? effectiveModelForPatch : 'default',
+        extraEntries.length > 0 ? extraEntries : undefined,
+        needsModelPatch ? requestedEffort : undefined,
       );
       args.push('--patch', patchPath);
     }

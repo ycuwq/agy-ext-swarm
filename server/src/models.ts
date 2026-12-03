@@ -1,7 +1,9 @@
 export {
+  DSH_STORED_CREDENTIALS_OVERLAY_ENTRIES,
   formatDshQualifiedModel,
   getDshHome,
   getProfilePatchPath,
+  isBuiltinDshModelProvider,
   isValidDshProfileName,
   listDshModels,
   parseDshQualifiedModel,
@@ -12,9 +14,15 @@ export {
   buildDshSiblingCatalogOverlay,
   checkDshModelCatalogReadiness,
   checkDshProfileCatalogPlugins,
+  checkDshProfileCredentialReadiness,
   checkDshProfileProviderPlugin,
+  getDshAccountSignInHint,
+  getDshCredentialsPermissionsHint,
+  getDshMissingCredentialHint,
   getDshNoAdapterHint,
   getDshUnknownModelHint,
+  type DshCredentialReadinessOptions,
+  type DshCredentialReadinessResult,
   type DshModelCatalogReadiness,
 } from './models/dsh-diagnostics.js';
 export {

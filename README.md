@@ -108,7 +108,7 @@ agy plugin install https://github.com/ycuwq/agy-ext-swarm
 ### Provider Notes (`agy` & `dsh`)
 
 - **`agy` CLI**: Read-only reviewers run with `--mode plan`, `--sandbox`, and `--add-dir` (for `swarmDir` and `gitCommonDir`). When the local model cache is empty, `ext_swarm_models` automatically falls back to `agy models`. If headless read-only shell commands trigger permission denials, inspect `~/.gemini/antigravity-cli/settings.json`.
-- **`dsh` Profile Isolation**: Never modify `~/.dsh/profiles/desktop` (locked by the desktop client). Workers run on `headless` (or a configured profile), reading sibling catalogs read-only and passing a clean overlay via `--patch` without altering disk profiles.
+- **`dsh` Profile Isolation & Headless Credentials**: Never modify `~/.dsh/profiles/desktop` (locked by the desktop client). Workers run on `headless` (or a configured profile) with `--approval-policy never` always passed, reading sibling catalogs read-only and passing a clean overlay via `--patch` without altering disk profiles. Note that `dsh-headless` disables stored credential plugins (`credentials`, `authorization`, `deepseek-account`) by default: for `deepseek-official`, set `DEEPSEEK_API_KEY` in the host env, `dsh` Env in Settings, or `~/.dsh/.env` (untracked repo `.env` files are not copied into git worktrees unless listed in `.agy-ext-swarm/worktree.json` `copyFiles`); to reuse desktop-saved keys or `deepseek-account` login, opt in to **Use dsh stored credentials & account login** (`useStoredCredentials: true`) in Settings, which enables them per-run via `--patch`.
 
 ## Configuration
 

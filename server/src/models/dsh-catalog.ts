@@ -17,8 +17,15 @@ export interface PatchEntry {
 
 export interface DshPatchOverlayEntry {
   id: string;
-  config: Record<string, unknown>;
+  config?: Record<string, unknown>;
+  disabled?: boolean;
 }
+
+export const DSH_STORED_CREDENTIALS_OVERLAY_ENTRIES: readonly DshPatchOverlayEntry[] = [
+  { id: 'credentials', disabled: false },
+  { id: 'authorization', disabled: false },
+  { id: 'deepseek-account', disabled: false },
+];
 
 const CUSTOM_TAG_SAFE_OPTIONS = {
   // Ignore !!js or other custom tags gracefully when reading cordis.patch.yml
@@ -70,7 +77,8 @@ export function isCoreDshPackage(pkgName: string): boolean {
 }
 
 export function isBuiltinDshModelProvider(modelProvider: string): boolean {
-  return modelProvider.trim().toLowerCase() === 'deepseek-official';
+  const norm = modelProvider.trim().toLowerCase();
+  return norm === 'deepseek-official' || norm === 'deepseek-account';
 }
 
 export function listSiblingDshProfiles(safeProfile: string): string[] {
@@ -114,7 +122,7 @@ export function parseDshQualifiedModel(
     return { modelProvider: fb, model: trimmed || 'default', qualified: false };
   }
 
-  const knownSet = new Set<string>(['deepseek-official']);
+  const knownSet = new Set<string>(['deepseek-official', 'deepseek-account']);
   let hasExplicitKnown = Boolean(fb);
   if (fb) knownSet.add(fb);
   if (knownProviders) {
@@ -165,6 +173,12 @@ export function inferEntryBaseProvider(entry: PatchEntry): string | undefined {
     if (connectMatch?.[1]) {
       return connectMatch[1].trim().toLowerCase();
     }
+  }
+  if (
+    entry.id === 'llm-deepseek-account' ||
+    (typeof entry.name === 'string' && /dsh-llm-deepseek-account/i.test(entry.name))
+  ) {
+    return 'deepseek-account';
   }
   if (
     entry.id === 'llm-deepseek' ||
@@ -674,21 +688,24 @@ export function writeModelPatch(
   if (trimmedProvider) config.provider = trimmedProvider;
   if (trimmedModel && trimmedModel !== 'default') config.model = trimmedModel;
   if (effort) config.reasoningEffort = effort;
-  const doc: Array<Record<string, unknown>> = [
-    {
+  const doc: Array<Record<string, unknown>> = [];
+  if (Object.keys(config).length > 0) {
+    doc.push({
       id: 'agent-default-model',
       name: '@deepseek-ai/dsh-agent-default-model',
       config,
-    },
-  ];
+    });
+  }
   if (extraEntries?.length) {
     for (const extra of extraEntries) {
       const id = extra.id.trim();
       if (!id || id === 'agent-default-model') continue;
-      doc.push({
-        id,
-        config: extra.config,
-      });
+      const entry: Record<string, unknown> = { id };
+      if (typeof extra.disabled === 'boolean') entry.disabled = extra.disabled;
+      if (extra.config !== undefined) entry.config = extra.config;
+      if (Object.keys(entry).length > 1) {
+        doc.push(entry);
+      }
     }
   }
   writeFileSync(patchPath, YAML.stringify(doc), 'utf8');

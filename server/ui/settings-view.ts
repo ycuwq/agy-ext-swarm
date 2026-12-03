@@ -966,6 +966,17 @@ export function renderSettingsView(): void {
                       .join('')}</div>`
                   : ''
               }
+            </label>
+            <div class="settings-field span-2 dsh-creds-toggle-field">
+              <label class="checkbox-label">
+                <input type="checkbox" data-field="useStoredCredentials" ${p.useStoredCredentials ? 'checked' : ''} />
+                <span>${escapeHtml(tr('settings.dshStoredCredsLabel'))}</span>
+              </label>
+              <div class="settings-field-hint">${escapeHtml(tr('settings.dshStoredCredsHint'))}</div>
+            </div>
+            <label class="settings-field span-2">
+              <span>${escapeHtml(tr('settings.envLabel'))}</span>
+              <textarea class="input input-sm mono-input cmd-textarea" rows="2" data-field="env" placeholder="${escapeHtml(tr('settings.dshEnvPlaceholder'))}">${escapeHtml(formatEnvText(p.env))}</textarea>
             </label>`
               : ''
           }
@@ -1158,11 +1169,15 @@ export function renderSettingsView(): void {
         if (p.id === 'dsh') {
           const profileVal = body.querySelector<HTMLInputElement>('[data-field="profile"]')?.value.trim();
           const mpVal = body.querySelector<HTMLInputElement>('[data-field="modelProvider"]')?.value.trim();
+          const useStoredCredsEl = body.querySelector<HTMLInputElement>('[data-field="useStoredCredentials"]');
           if (profileVal && profileVal !== 'headless') nextConfig.profile = profileVal;
           else if (profileVal === 'headless' && p.configuredProfile && p.configuredProfile !== 'headless') {
             nextConfig.profile = 'headless';
           }
           if (mpVal) nextConfig.modelProvider = mpVal;
+          if (useStoredCredsEl?.checked) {
+            nextConfig.useStoredCredentials = true;
+          }
         }
 
         if (p.kind === 'custom') {
@@ -1185,9 +1200,10 @@ export function renderSettingsView(): void {
           if (listModelsVal) nextConfig.listModelsArgs = listModelsVal;
           if (pmVal) nextConfig.promptMode = pmVal;
           if (ofVal) nextConfig.outputFormat = ofVal;
-          const envVal = parseEnvText(
-            body.querySelector<HTMLTextAreaElement>('[data-field="env"]')?.value || '',
-          );
+        }
+        const envInputEl = body.querySelector<HTMLTextAreaElement>('[data-field="env"]');
+        if (envInputEl) {
+          const envVal = parseEnvText(envInputEl.value);
           if (envVal) nextConfig.env = envVal;
         } else if (p.env && Object.keys(p.env).length > 0) {
           nextConfig.env = p.env;

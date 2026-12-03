@@ -108,7 +108,7 @@ agy plugin install https://github.com/ycuwq/agy-ext-swarm
 ### 后端使用提醒（`agy` 与 `dsh`）
 
 - **`agy` CLI**：只读审查会自动附加 `--mode plan`、`--sandbox` 与 `--add-dir`（授权访问 `swarmDir` 与 `gitCommonDir`）；当本地模型缓存为空时，`ext_swarm_models` 会自动异步兜底运行 `agy models`。若无头只读命令遭遇权限拦截，请检查 `~/.gemini/antigravity-cli/settings.json`。
-- **`dsh` Profile 隔离**：严禁修改 `~/.dsh/profiles/desktop`（由桌面客户端独占锁定）。执行器默认运行于 `headless`（或配置页指定 profile），只读读取同级 profile 目录并通过 `--patch` 透传，不改写磁盘原配置。
+- **`dsh` Profile 隔离与无头凭据**：严禁修改 `~/.dsh/profiles/desktop`（由桌面客户端独占锁定）。执行器默认运行于 `headless`（或配置页指定 profile）并始终附带 `--approval-policy never` 防止无头审批卡死，只读读取同级 profile 目录并通过 `--patch` 透传，不改写磁盘原配置。此外 `dsh-headless` 默认禁用托管凭据插件（`credentials` / `authorization` / `deepseek-account`）：使用 `deepseek-official` 时需在宿主环境、设置页 `dsh` 环境变量或 `~/.dsh/.env` 提供 `DEEPSEEK_API_KEY`（`git worktree` 不会继承未追踪仓库根目录的 `.env`，除非在 `.agy-ext-swarm/worktree.json` 的 `copyFiles` 中配置）；如需复用桌面端保存的 Key 或 `deepseek-account` 登录态，可在设置页勾选 `dsh` 的「启用 dsh 托管凭据与账号登录」（`useStoredCredentials: true`，通过 `--patch` 临时开启，不改动磁盘 profile）。
 
 ## 配置说明
 

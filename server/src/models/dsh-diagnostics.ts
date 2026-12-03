@@ -1,3 +1,4 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DshProfileProviderCheck, ModelsCatalogResult } from '../types.js';
 import {
@@ -634,4 +635,289 @@ export function getDshUnknownModelHint(
     return `Model "${mid}" is not in profile "${safeProfile}"'s saved catalog (${primaryCatalog.configPath}); sync or refresh the plugin's lastCatalog into "${safeProfile}" or choose another model supported by "${mp}".`;
   }
   return `Model "${mid}" is not in dsh profile "${safeProfile}"'s saved catalog; sync the plugin's lastCatalog into ~/.dsh/profiles/${safeProfile}/cordis.patch.yml or choose another model supported by "${mp}".`;
+}
+
+export interface DshCredentialReadinessOptions {
+  profile: string;
+  modelProvider?: string;
+  useStoredCredentials?: boolean;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface DshCredentialReadinessResult {
+  ok: boolean;
+  status:
+    | 'ready'
+    | 'stored-credentials-overlay'
+    | 'missing-api-key'
+    | 'account-disabled-in-headless'
+    | 'credentials-file-permissions';
+  warning?: string;
+}
+
+type DshCredentialPluginId = 'credentials' | 'authorization' | 'deepseek-account';
+
+function isHeadlessDshProfile(safeProfile: string, pkgInfo: DshProfilePackageInfo): boolean {
+  return (
+    safeProfile.toLowerCase() === 'headless' ||
+    pkgInfo.bundles.has('@deepseek-ai/dsh-headless') ||
+    pkgInfo.dependencies.has('@deepseek-ai/dsh-headless')
+  );
+}
+
+function readDshCredentialPluginStates(
+  safeProfile: string,
+  isHeadless: boolean,
+  useStoredCredentials: boolean,
+): {
+  credentialsEnabled: boolean;
+  authorizationEnabled: boolean;
+  deepseekAccountEnabled: boolean;
+  disabledPlugins: DshCredentialPluginId[];
+  apiKeyEnv: string;
+} {
+  const disabled: Record<DshCredentialPluginId, boolean> = {
+    credentials: isHeadless,
+    authorization: isHeadless,
+    'deepseek-account': isHeadless,
+  };
+  let apiKeyEnv = 'DEEPSEEK_API_KEY';
+
+  for (const entry of readRawDshPatchEntries(safeProfile)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const eid = typeof entry.id === 'string' ? entry.id.trim() : '';
+    const pkg = extractNpmPackageName(typeof entry.name === 'string' ? entry.name : undefined);
+    const targetId: DshCredentialPluginId | undefined =
+      eid === 'credentials' || pkg === '@deepseek-ai/dsh-credentials-local'
+        ? 'credentials'
+        : eid === 'authorization' || pkg === '@deepseek-ai/dsh-authorization'
+          ? 'authorization'
+          : eid === 'deepseek-account' || pkg === '@deepseek-ai/dsh-deepseek-account'
+            ? 'deepseek-account'
+            : undefined;
+    if (targetId && typeof entry.disabled === 'boolean') {
+      disabled[targetId] = entry.disabled;
+    }
+    if (
+      (eid === 'llm-deepseek' || pkg === '@deepseek-ai/dsh-llm-deepseek-api-key') &&
+      !isPatchEntryDisabled(entry) &&
+      isPlainObject(entry.config) &&
+      typeof entry.config.apiKeyEnv === 'string' &&
+      entry.config.apiKeyEnv.trim()
+    ) {
+      apiKeyEnv = entry.config.apiKeyEnv.trim();
+    }
+  }
+
+  if (useStoredCredentials) {
+    disabled.credentials = false;
+    disabled.authorization = false;
+    disabled['deepseek-account'] = false;
+  }
+
+  const disabledPlugins = (['credentials', 'authorization', 'deepseek-account'] as const).filter(
+    (id) => disabled[id],
+  );
+  return {
+    credentialsEnabled: !disabled.credentials,
+    authorizationEnabled: !disabled.authorization,
+    deepseekAccountEnabled: !disabled['deepseek-account'],
+    disabledPlugins,
+    apiKeyEnv,
+  };
+}
+
+function lookupEnvValue(env: NodeJS.ProcessEnv, key: string): string | undefined {
+  if (process.platform === 'win32') {
+    const target = key.toLowerCase();
+    for (const [k, v] of Object.entries(env)) {
+      if (k.toLowerCase() === target && v !== undefined) {
+        return v;
+      }
+    }
+    return undefined;
+  }
+  return Object.hasOwn(env, key) ? env[key] : undefined;
+}
+
+function parseDotEnvValue(rawVal: string): string {
+  const val = rawVal.trim();
+  if (!val) return '';
+  if (val.startsWith('"')) {
+    let inner = '';
+    for (let i = 1; i < val.length; i += 1) {
+      const ch = val[i];
+      if (ch === '\\' && i + 1 < val.length) {
+        inner += val[i + 1];
+        i += 1;
+        continue;
+      }
+      if (ch === '"') {
+        return inner;
+      }
+      inner += ch;
+    }
+    return val;
+  }
+  if (val.startsWith("'")) {
+    const closeIdx = val.indexOf("'", 1);
+    if (closeIdx >= 1) {
+      return val.slice(1, closeIdx);
+    }
+    return val;
+  }
+  const hashIdx = val.search(/\s+#/);
+  return (hashIdx >= 0 ? val.slice(0, hashIdx) : val).trim();
+}
+
+function hasNonEmptyDotEnvKey(filePath: string, keyName: string): boolean {
+  if (!existsSync(filePath)) return false;
+  let raw: string;
+  try {
+    raw = readFileSync(filePath, 'utf8');
+  } catch {
+    return false;
+  }
+  const isWin = process.platform === 'win32';
+  const target = isWin ? keyName.toLowerCase() : keyName;
+  let found: string | undefined;
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const body = trimmed.replace(/^export\s+/, '');
+    const eqIdx = body.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = body.slice(0, eqIdx).trim();
+    if (!key) continue;
+    if ((isWin ? key.toLowerCase() : key) !== target) continue;
+    found = parseDotEnvValue(body.slice(eqIdx + 1));
+  }
+  return Boolean(found && found.trim().length > 0);
+}
+
+function checkCredentialsFilePermissions(dshHome: string): string | undefined {
+  if (process.platform === 'win32') return undefined;
+  const credPath = join(dshHome, '.credentials.yaml');
+  if (!existsSync(credPath)) return undefined;
+  try {
+    const mode = statSync(credPath).mode;
+    if ((mode & 0o077) !== 0) {
+      const modeOctal = (mode & 0o777).toString(8);
+      return `dsh credentials file "${credPath}" is readable beyond its owner (mode ${modeOctal}); dsh will refuse to boot with stored credentials enabled. Run: chmod 600 "${credPath}"`;
+    }
+  } catch {
+    // Ignore stat errors
+  }
+  return undefined;
+}
+
+export function checkDshProfileCredentialReadiness(
+  opts: DshCredentialReadinessOptions,
+): DshCredentialReadinessResult {
+  const safeProfile = opts.profile.trim() || 'headless';
+  if (!isValidDshProfileName(safeProfile)) {
+    return { ok: true, status: 'ready' };
+  }
+
+  const dshHome = getDshHome();
+  const pkgInfo = readDshProfilePackageInfo(safeProfile);
+  const isHeadless = isHeadlessDshProfile(safeProfile, pkgInfo);
+  const states = readDshCredentialPluginStates(
+    safeProfile,
+    isHeadless,
+    Boolean(opts.useStoredCredentials),
+  );
+
+  if (states.credentialsEnabled) {
+    const permWarning = checkCredentialsFilePermissions(dshHome);
+    if (permWarning) {
+      return {
+        ok: false,
+        status: 'credentials-file-permissions',
+        warning: permWarning,
+      };
+    }
+  }
+
+  const mp = opts.modelProvider?.trim().toLowerCase() || '';
+  if (mp === 'deepseek-account') {
+    if (states.disabledPlugins.length > 0) {
+      const patchPath = join(dshHome, 'profiles', safeProfile, 'cordis.patch.yml');
+      return {
+        ok: false,
+        status: 'account-disabled-in-headless',
+        warning: `dsh provider "deepseek-account" requires ${states.disabledPlugins.join(', ')} enabled, but profile "${safeProfile}" disables stored auth by default (ACCOUNT_SIGN_IN_REQUIRED). Enable "Use stored credentials" (useStoredCredentials: true) in AGY Ext Swarm Settings, or set disabled: false for credentials, authorization, and deepseek-account in ${patchPath}.`,
+      };
+    }
+    return {
+      ok: true,
+      status: opts.useStoredCredentials ? 'stored-credentials-overlay' : 'ready',
+    };
+  }
+
+  if (mp === 'deepseek-official') {
+    const credYamlPath = join(dshHome, '.credentials.yaml');
+    if (states.credentialsEnabled && existsSync(credYamlPath)) {
+      return {
+        ok: true,
+        status: opts.useStoredCredentials ? 'stored-credentials-overlay' : 'ready',
+      };
+    }
+    const envRef = states.apiKeyEnv;
+    const envVal = lookupEnvValue(opts.env ?? process.env, envRef);
+    const dshEnvPath = join(dshHome, '.env');
+    if (envVal !== undefined) {
+      if (envVal.trim().length > 0) {
+        return { ok: true, status: 'ready' };
+      }
+      return {
+        ok: false,
+        status: 'missing-api-key',
+        warning: `dsh provider "deepseek-official" sees an empty ${envRef} environment variable, which shadows ${dshEnvPath} / .env fallback in profile "${safeProfile}" (MISSING_CREDENTIAL). Unset ${envRef} or set a non-empty key in AGY Ext Swarm dsh Settings (Env) / ${dshEnvPath}, or enable "Use stored credentials" (useStoredCredentials: true).`,
+      };
+    }
+    if (hasNonEmptyDotEnvKey(dshEnvPath, envRef)) {
+      return { ok: true, status: 'ready' };
+    }
+    if (states.credentialsEnabled) {
+      return {
+        ok: false,
+        status: 'missing-api-key',
+        warning: `dsh stored credentials are enabled for profile "${safeProfile}", but ${credYamlPath} does not exist and ${envRef} is not set in process env, dsh Settings Env, or ${dshEnvPath} (MISSING_CREDENTIAL). Set ${envRef} in dsh Settings (Env) / ${dshEnvPath}, or save a key in DeepSeek Harness Desktop.`,
+      };
+    }
+    return {
+      ok: false,
+      status: 'missing-api-key',
+      warning: `dsh profile "${safeProfile}" disables ~/.dsh/.credentials.yaml by default and ${envRef} is not set in process env, dsh Settings Env, or ${dshEnvPath} (MISSING_CREDENTIAL). Set ${envRef} in dsh Settings (Env) / ${dshEnvPath}, or enable "Use stored credentials" (useStoredCredentials: true) to reuse desktop-saved keys.`,
+    };
+  }
+
+  return {
+    ok: true,
+    status: opts.useStoredCredentials ? 'stored-credentials-overlay' : 'ready',
+  };
+}
+
+export function getDshMissingCredentialHint(
+  profile: string,
+  apiKeyEnv = 'DEEPSEEK_API_KEY',
+): string {
+  const safeProfile = profile.trim() || 'headless';
+  const ref = apiKeyEnv.trim() || 'DEEPSEEK_API_KEY';
+  const dshHome = getDshHome();
+  const dshEnvPath = join(dshHome, '.env');
+  const patchPath = join(dshHome, 'profiles', safeProfile, 'cordis.patch.yml');
+  return `dsh profile "${safeProfile}" disables ~/.dsh/.credentials.yaml by default. Set ${ref} in AGY Ext Swarm Settings (dsh -> Env), launch env, or ${dshEnvPath} (note: git worktrees do not inherit untracked repo .env unless listed in .agy-ext-swarm/worktree.json copyFiles), OR enable "Use stored credentials" (useStoredCredentials: true) / set credentials disabled: false in ${patchPath}.`;
+}
+
+export function getDshAccountSignInHint(profile: string): string {
+  const safeProfile = profile.trim() || 'headless';
+  const patchPath = join(getDshHome(), 'profiles', safeProfile, 'cordis.patch.yml');
+  return `dsh provider "deepseek-account" requires credentials, authorization, and deepseek-account plugins enabled (disabled by default in headless). Enable "Use stored credentials" (useStoredCredentials: true) in AGY Ext Swarm Settings (dsh) or set disabled: false for all three in ${patchPath}, and sign in to DeepSeek in Desktop/Web.`;
+}
+
+export function getDshCredentialsPermissionsHint(): string {
+  const credPath = join(getDshHome(), '.credentials.yaml');
+  return `Run \`chmod 600 "${credPath}"\` so dsh-credentials-local allows reading stored credentials.`;
 }

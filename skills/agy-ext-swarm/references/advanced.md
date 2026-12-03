@@ -27,7 +27,7 @@
 - **自定义 CLI**可通过 `ext_swarm_add(..., custom_command)` 或全局 `providers.json` 注册。项目 `providers.json` 可覆盖已注册 provider 的模型、显示名称等设置。命令、参数模板、模型探测参数和环境变量由全局配置提供。
 - `args` 和 `resumeArgs` 支持 `{{prompt}}`、`{{model}}`、`{{reasoningEffort}}`、`{{fastMode}}`、`{{cwd}}`、`{{sessionId}}`、`{{permissionMode}}`、`{{workerName}}`、`{{swarmDir}}`、`{{gitCommonDir}}` 和 `{{boardCli}}`。
 - 可选参数须独占一个模板项。`{{?model:--model}}` 在指定具体模型时生成 `--model` 和模型值两个参数，`{{?model:--model=}}` 则生成单个 `--model=<值>`。`{{?reasoningEffort:--effort}}` 在设置推理强度时生效。`{{?fastMode:--fast}}` 在快速档为 `true` 或 `false` 时生效。条件未满足时省略整个参数项。
-- **`dsh` Profile 隔离红线**：默认运行于 `headless` profile；**严禁传入或修改 `desktop`**（由桌面端独占锁定）。插件会只读读取本地/同级 profile（如 `desktop`）的 `cordis.patch.yml` 模型目录并通过 `--patch` 注入本次运行，不改动原 profile 文件。
+- **`dsh` Profile 隔离红线与无头凭据**：默认运行于 `headless` profile 且始终附带 `--approval-policy never`；**严禁传入或修改 `desktop`**（由桌面端独占锁定）。插件会只读读取本地/同级 profile（如 `desktop`）的 `cordis.patch.yml` 模型目录并通过 `--patch` 注入本次运行，不改动原 profile 文件。注意 `dsh-headless` 默认禁用 `credentials` / `authorization` / `deepseek-account`：使用 `deepseek-official` 需在环境、设置页 `dsh` Env 或 `~/.dsh/.env` 配置 `DEEPSEEK_API_KEY`（worktree 不会继承未追踪的仓库 `.env`，除非配置 `.agy-ext-swarm/worktree.json` 的 `copyFiles`）；需复用桌面端已保存 Key 或 `deepseek-account` 时，在设置页 `dsh` 卡片开启「启用 dsh 托管凭据与账号登录」（`useStoredCredentials: true`）通过 `--patch` 临时恢复。
 
 ## 6. 战报导出与历史清理
 

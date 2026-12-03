@@ -159,6 +159,7 @@ export async function runWorkerTurn(
       cwd: member.cwd,
       model: member.model,
       modelProvider: effectiveModelProvider,
+      ...(providerDesc?.useStoredCredentials ? { useStoredCredentials: true } : {}),
       reasoningEffort: member.reasoningEffort,
       fastMode: member.fastMode,
       permissionMode: member.permissionMode,

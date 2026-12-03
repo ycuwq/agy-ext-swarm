@@ -342,7 +342,7 @@ export function splitDshUiModel(
   if (slash > 0 && slash < trimmed.length - 1) {
     const prefix = trimmed.slice(0, slash).trim();
     const rest = trimmed.slice(slash + 1).trim();
-    const known = new Set<string>(['deepseek-official']);
+    const known = new Set<string>(['deepseek-official', 'deepseek-account']);
     for (const mp of p?.detectedModelProviders || []) {
       if (mp.trim()) known.add(mp.trim());
     }
@@ -633,6 +633,7 @@ export function buildPersistConfigFromDescriptor(
     const prof = p.id === 'dsh' ? p.configuredProfile : p.profile;
     if (prof) cfg.profile = prof;
     if (p.modelProvider) cfg.modelProvider = p.modelProvider;
+    if (p.id === 'dsh' && p.useStoredCredentials) cfg.useStoredCredentials = true;
     if (p.args) cfg.args = p.args;
     if (p.resumeArgs) cfg.resumeArgs = p.resumeArgs;
     if (p.listModelsArgs) cfg.listModelsArgs = p.listModelsArgs;

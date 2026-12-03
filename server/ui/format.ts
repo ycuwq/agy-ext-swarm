@@ -203,11 +203,12 @@ export function parseEnvText(raw: string): Record<string, string> | undefined {
   for (const rawLine of raw.split('\n')) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
-    const eqIdx = line.indexOf('=');
+    const body = line.replace(/^export\s+/, '');
+    const eqIdx = body.indexOf('=');
     if (eqIdx <= 0) continue;
-    const key = line.slice(0, eqIdx).trim();
+    const key = body.slice(0, eqIdx).trim();
     if (!key) continue;
-    let val = line.slice(eqIdx + 1).trim();
+    let val = body.slice(eqIdx + 1).trim();
     if (
       val.length >= 2 &&
       ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")))

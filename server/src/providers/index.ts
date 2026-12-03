@@ -11,9 +11,11 @@ export {
   sanitizeReasoningEffort,
 } from '../../shared/model-options.js';
 export {
+  DSH_STORED_CREDENTIALS_OVERLAY_ENTRIES,
   buildDshSiblingCatalogOverlay,
   checkDshModelCatalogReadiness,
   checkDshProfileCatalogPlugins,
+  checkDshProfileCredentialReadiness,
   checkDshProfileProviderPlugin,
   detectAgyModels,
   detectClaudeModels,
@@ -21,15 +23,21 @@ export {
   detectCustomLocalModels,
   detectGeminiModels,
   formatDshQualifiedModel,
+  getDshAccountSignInHint,
+  getDshCredentialsPermissionsHint,
   getDshHome,
+  getDshMissingCredentialHint,
   getDshNoAdapterHint,
   getDshUnknownModelHint,
   inferAgyModelCapabilities,
+  isBuiltinDshModelProvider,
   isValidDshProfileName,
   listDshModels,
   parseClaudeHelpModelAliases,
   parseDshQualifiedModel,
   parseModelsFromCliOutput,
+  type DshCredentialReadinessOptions,
+  type DshCredentialReadinessResult,
   type DshModelCatalogReadiness,
   type DshPatchOverlayEntry,
   type LocalModelsDetection,
@@ -95,7 +103,11 @@ export {
 } from '../pricing-catalog.js';
 export { buildTakeoverCommand } from '../../shared/takeover.js';
 export { extractMentions } from '../mentions.js';
-export { isRateLimitOrQuotaError, pickRoutedTarget } from '../runner-routing.js';
+export {
+  enrichDshFailureReason,
+  isRateLimitOrQuotaError,
+  pickRoutedTarget,
+} from '../runner-routing.js';
 export {
   buildAugmentedEnv,
   hydrateWorktree,

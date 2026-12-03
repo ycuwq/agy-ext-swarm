@@ -14,6 +14,7 @@ import {
 import {
   checkDshModelCatalogReadiness,
   checkDshProfileCatalogPlugins,
+  checkDshProfileCredentialReadiness,
   checkDshProfileProviderPlugin,
   detectAgyModels,
   detectClaudeModels,
@@ -23,6 +24,7 @@ import {
   formatDshQualifiedModel,
   getDshHome,
   inferAgyModelCapabilities,
+  isBuiltinDshModelProvider,
   isValidDshProfileName,
   listDshModels,
   parseClaudeHelpModelAliases,
@@ -209,6 +211,7 @@ export function saveProviderConfigPatch(
     if (
       (a?.command || '') !== (b?.command || '') ||
       (a?.profile || '') !== (b?.profile || '') ||
+      Boolean(a?.useStoredCredentials) !== Boolean(b?.useStoredCredentials) ||
       JSON.stringify(a?.listModelsArgs || []) !== JSON.stringify(b?.listModelsArgs || []) ||
       JSON.stringify(a?.env || {}) !== JSON.stringify(b?.env || {})
     ) {
@@ -359,8 +362,8 @@ function mergeLocalAndRuntimeModels(
 function fileMtimeToken(filePath?: string): string {
   if (!filePath) return '0';
   try {
-    const { mtimeMs, size } = statSync(filePath);
-    return `${mtimeMs},${size}`;
+    const { mtimeMs, size, mode } = statSync(filePath);
+    return `${mtimeMs},${size},${mode & 0o777}`;
   } catch {
     return '0';
   }
@@ -415,6 +418,8 @@ export function getProviderConfigSnapshot(
       ? [
           fileMtimeToken(join(dshHome, 'profiles', dshProfileHint, 'package.json')),
           fileMtimeToken(join(dshHome, 'profiles', dshProfileHint, 'cordis.patch.yml')),
+          fileMtimeToken(join(dshHome, '.env')),
+          fileMtimeToken(join(dshHome, '.credentials.yaml')),
         ]
       : [];
   const mtimeSig = [
@@ -442,6 +447,7 @@ export function getProviderConfigSnapshot(
       const configuredProfile = entry?.profile?.trim() || undefined;
       const effectiveProfile = profileOverride?.trim() || configuredProfile || 'headless';
       const configuredModelProvider = entry?.modelProvider?.trim() || undefined;
+      const useStoredCredentials = entry?.useStoredCredentials === true;
       const catalog = listDshModels(effectiveProfile);
       const detectedModelProviders = dedupeStrings([
         ...(catalog.providers || []),
@@ -520,6 +526,22 @@ export function getProviderConfigSnapshot(
       const dshWarnings = dshChecks
         .map((c) => c.warning)
         .filter((w): w is string => Boolean(w));
+      if (checkDshPlugins && resolvedPath !== null && enabled) {
+        const effectiveDefaultProvider =
+          parsedDefault.modelProvider ||
+          configuredModelProvider ||
+          detectedModelProvider ||
+          'deepseek-official';
+        const credCheck = checkDshProfileCredentialReadiness({
+          profile: effectiveProfile,
+          modelProvider: effectiveDefaultProvider,
+          useStoredCredentials,
+          env: buildAugmentedEnv(entry?.env),
+        });
+        if (!credCheck.ok && credCheck.warning && !dshWarnings.includes(credCheck.warning)) {
+          dshWarnings.push(credCheck.warning);
+        }
+      }
       const dshModelCapabilities: Record<string, ModelCapabilities> = {};
       for (const m of catalog.models) {
         const qualifiedKey = formatDshQualifiedModel(
@@ -581,6 +603,7 @@ export function getProviderConfigSnapshot(
         profile: effectiveProfile,
         ...(configuredProfile ? { configuredProfile } : {}),
         modelProvider: configuredModelProvider,
+        ...(useStoredCredentials ? { useStoredCredentials: true } : {}),
         hasOverride: hasMeaningfulEntryConfig(entry),
         ...(entry?.listModelsArgs && entry.listModelsArgs.length > 0
           ? { listModelsArgs: entry.listModelsArgs }
@@ -946,6 +969,43 @@ export async function testProviderConnection(
     }
     if (usedSiblingOverlay) {
       extraDetails.push('sibling catalog overlay ready via --patch');
+    }
+    if (descriptor.useStoredCredentials) {
+      extraDetails.push('stored credentials enabled via --patch');
+    }
+    const parsedDefault = parseDshQualifiedModel(
+      effectiveDefault,
+      descriptor.detectedModelProviders,
+      descriptor.modelProvider || catalog.defaultProvider || undefined,
+    );
+    const defaultCredProvider =
+      parsedDefault.modelProvider ||
+      descriptor.modelProvider ||
+      catalog.defaultProvider ||
+      'deepseek-official';
+    const credProvidersToCheck = dedupeStrings([
+      defaultCredProvider,
+      ...targetModels
+        .map(
+          (m) =>
+            parseDshQualifiedModel(
+              m,
+              descriptor.detectedModelProviders,
+              descriptor.modelProvider || catalog.defaultProvider || undefined,
+            ).modelProvider,
+        )
+        .filter((mp): mp is string => Boolean(mp && isBuiltinDshModelProvider(mp))),
+    ]);
+    for (const mp of credProvidersToCheck) {
+      const credCheck = checkDshProfileCredentialReadiness({
+        profile,
+        modelProvider: mp,
+        useStoredCredentials: descriptor.useStoredCredentials,
+        env,
+      });
+      if (!credCheck.ok && credCheck.warning && !warnings.includes(credCheck.warning)) {
+        warnings.push(credCheck.warning);
+      }
     }
   }
 

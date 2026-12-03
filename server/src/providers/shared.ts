@@ -9,6 +9,7 @@ export interface ProviderRunContext {
   cwd: string;
   model: string;
   modelProvider?: string;
+  useStoredCredentials?: boolean;
   reasoningEffort?: string;
   fastMode?: boolean;
   permissionMode: PermissionMode;
