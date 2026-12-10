@@ -176,6 +176,7 @@ export interface AddWorkerInput {
   dependsOn?: string[];
   arenaGroup?: string;
   turnTimeoutSeconds?: number;
+  stallTimeoutSeconds?: number;
 }
 
 export interface AddWorkerResult {
@@ -194,6 +195,10 @@ export class SwarmRuntime {
   private readonly pendingWorkerAdds = new Map<string, Promise<AddWorkerResult>>();
   private readonly activeTurns = new Set<string>();
   private readonly runningProcs = new Map<string, ChildProcess>();
+  private readonly activeAborters = new Map<
+    string,
+    (reason: 'kill', timeoutMs?: number) => Promise<unknown>
+  >();
   private readonly activeVerifyProcs = new Map<ChildProcess, { key: string }>();
   private readonly queues = new Map<string, QueuedTask[]>();
   private readonly initialPrompts = new Map<string, string>();
@@ -407,6 +412,10 @@ export class SwarmRuntime {
     const memberTurnTimeout =
       typeof input.turnTimeoutSeconds === 'number' && Number.isFinite(input.turnTimeoutSeconds)
         ? Math.min(MAX_TURN_TIMEOUT_SECONDS, Math.max(0, Math.floor(input.turnTimeoutSeconds)))
+        : undefined;
+    const memberStallTimeout =
+      typeof input.stallTimeoutSeconds === 'number' && Number.isFinite(input.stallTimeoutSeconds)
+        ? Math.min(MAX_STALL_TIMEOUT_SECONDS, Math.max(0, Math.floor(input.stallTimeoutSeconds)))
         : undefined;
     const maxVerifyRetries =
       typeof input.maxVerifyRetries === 'number' && Number.isFinite(input.maxVerifyRetries)
@@ -669,6 +678,7 @@ export class SwarmRuntime {
           pendingBrief: shouldBlock ? target.taskText : undefined,
           arenaGroup,
           turnTimeoutSeconds: memberTurnTimeout,
+          ...(memberStallTimeout !== undefined ? { stallTimeoutSeconds: memberStallTimeout } : {}),
           workerIndex,
           portOffset,
           retryTurns: 0,
@@ -982,6 +992,7 @@ export class SwarmRuntime {
         ? resolveDshModelSelection(nextModel, nextDesc).modelProvider
         : undefined;
     member.sessionId = undefined;
+    member.sessionUsageBaseline = undefined;
     member.lastError = undefined;
     member.activity = `failover -> ${nextId}`;
     member.retryTurns += 1;
@@ -1060,8 +1071,15 @@ export class SwarmRuntime {
       store: this.store,
       boardCli: this.boardCli,
       procKey: (swarmId, memberName) => this.procKey(swarmId, memberName),
-      trackProcess: (key, proc) => this.runningProcs.set(key, proc),
-      untrackProcess: (key) => this.runningProcs.delete(key),
+      trackProcess: (key, proc, abort) => {
+        this.runningProcs.set(key, proc);
+        if (abort) this.activeAborters.set(key, abort);
+        else this.activeAborters.delete(key);
+      },
+      untrackProcess: (key) => {
+        this.runningProcs.delete(key);
+        this.activeAborters.delete(key);
+      },
       dropQueuedTasks: (swarmId) => this.queues.delete(swarmId),
       enqueueTask: (task, opts) => this.enqueueTask(task, opts),
       failWorkerSafely: (swarmId, memberName, reasonText, opts) =>
@@ -1179,7 +1197,8 @@ export class SwarmRuntime {
     const killed: string[] = [];
     const removedWorktrees: string[] = [];
 
-    const terminations = new Map<string, Promise<void[]>>();
+    let hasAdapterAbort = false;
+    const terminations = new Map<string, Promise<unknown[]>>();
     for (const tName of targetNames) {
       const member = swarm.members[tName];
       if (!member) continue;
@@ -1191,9 +1210,16 @@ export class SwarmRuntime {
 
       const pKey = this.procKey(swarm.id, tName);
       this.initialPrompts.delete(pKey);
-      const stops: Promise<void>[] = [];
+      const stops: Promise<unknown>[] = [];
       const proc = this.runningProcs.get(pKey);
-      if (proc) stops.push(terminateProcessTreeWithEscalation(proc, 3000));
+      if (proc) {
+        stops.push(terminateProcessTreeWithEscalation(proc, 3000));
+      }
+      const abortFn = this.activeAborters.get(pKey);
+      if (abortFn) {
+        hasAdapterAbort = true;
+        stops.push(abortFn('kill', 5000).catch(() => ({ confirmedStopped: false })));
+      }
       for (const [verifyProc, meta] of this.activeVerifyProcs) {
         if (meta.key === pKey) stops.push(terminateProcessTreeWithEscalation(verifyProc, 1500));
       }
@@ -1214,6 +1240,8 @@ export class SwarmRuntime {
           if (this.store.tryGetSwarm(swarm.id)) this.store.upsertMember(swarm.id, member);
         }
       }
+    } else if (hasAdapterAbort) {
+      await Promise.all(terminations.values());
     }
 
     if (killed.length > 0) {
@@ -1243,6 +1271,7 @@ export class SwarmRuntime {
     reasoningEffort?: string | null;
     fastMode?: boolean | null;
     customCommand?: CustomProviderConfig;
+    stallTimeoutSeconds?: number | null;
     resetSession?: boolean;
     prompt?: string;
     retry?: boolean;
@@ -1298,10 +1327,23 @@ export class SwarmRuntime {
     const sessionReset = Boolean(!providerChanged && opts.resetSession);
     if (providerChanged) {
       member.sessionId = undefined;
+      member.sessionUsageBaseline = undefined;
       member.failedProviders = undefined;
       member.customConfig = effectiveCustomCmd;
     } else if (opts.resetSession) {
       member.sessionId = undefined;
+      member.sessionUsageBaseline = undefined;
+    }
+    if (opts.stallTimeoutSeconds === null) {
+      member.stallTimeoutSeconds = undefined;
+    } else if (
+      typeof opts.stallTimeoutSeconds === 'number' &&
+      Number.isFinite(opts.stallTimeoutSeconds)
+    ) {
+      member.stallTimeoutSeconds = Math.min(
+        MAX_STALL_TIMEOUT_SECONDS,
+        Math.max(0, Math.floor(opts.stallTimeoutSeconds)),
+      );
     }
 
     if (nextProvider === 'dsh') {
@@ -1500,7 +1542,12 @@ export class SwarmRuntime {
         ...this.activeVerifyProcs.keys(),
         ...activeWorktreeHookProcs,
       ];
-      await Promise.all(processes.map((proc) => terminateProcessTreeWithEscalation(proc, 400)));
+      const aborters = Array.from(this.activeAborters.values());
+      this.activeAborters.clear();
+      await Promise.all([
+        ...processes.map((proc) => terminateProcessTreeWithEscalation(proc, 400)),
+        ...aborters.map((abort) => abort('kill', 1500).catch(() => {})),
+      ]);
     }
   }
 }

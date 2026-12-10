@@ -32,6 +32,7 @@ export type ParsedProviderEvent =
       cacheReadTokens: number;
       totalTokens: number;
       costUsd?: number;
+      cumulative?: boolean;
     }
   | { type: 'tool_call'; summary: string }
   | { type: 'text'; text: string }
@@ -45,6 +46,19 @@ export type ParsedProviderEvent =
   | { type: 'meta'; model?: string; reasoningEffort?: string; fastMode?: boolean }
   | { type: 'error'; message: string };
 
+export interface ProviderAbortContext {
+  sessionId?: string;
+  cwd: string;
+  reason: 'stall' | 'hard' | 'kill';
+  env?: Record<string, string | undefined>;
+  timeoutMs?: number;
+}
+
+export interface ProviderAbortResult {
+  confirmedStopped: boolean;
+  detail?: string;
+}
+
 export interface CliProviderAdapter {
   id: string;
   displayName: string;
@@ -53,6 +67,7 @@ export interface CliProviderAdapter {
   supportsSessionResume: boolean;
   supportsStreamEvents: boolean;
   defaultModel?: string;
+  defaultStallTimeoutSeconds?: number;
   notes?: string;
   buildInvocation(ctx: ProviderRunContext): {
     command: string;
@@ -61,6 +76,8 @@ export interface CliProviderAdapter {
     env?: Record<string, string>;
   };
   parseStdoutLine(line: string): ParsedProviderEvent[];
+  parseStderrLine?(line: string): ParsedProviderEvent[];
+  onAbortTurn?(ctx: ProviderAbortContext): Promise<ProviderAbortResult>;
   finalizeOutput?(
     stdoutAll: string,
     accumulatedText: string,
@@ -198,6 +215,12 @@ export function toNonNegFinite(v: unknown): number {
   if (typeof v !== 'number' && typeof v !== 'string') return 0;
   const n = Number(v);
   return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+export function stripAnsi(raw: string): string {
+  return raw
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/[\u001b\u009b][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><~]/g, '');
 }
 
 export function expandTemplateArgs(

@@ -241,6 +241,15 @@ export interface TokenUsage {
   reportedCostUsd?: number;
 }
 
+export interface SessionUsageBaseline {
+  sessionId: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  totalTokens: number;
+  reportedCostUsd?: number;
+}
+
 export interface UsageBreakdown {
   inputTokens: number;
   cacheReadTokens: number;
@@ -355,6 +364,7 @@ export interface MemberState {
   branch?: string;
   baseRef?: string;
   sessionId?: string;
+  sessionUsageBaseline?: SessionUsageBaseline;
   turns: number;
   steps: number;
   usage: TokenUsage;
@@ -375,6 +385,7 @@ export interface MemberState {
   pendingBrief?: string;
   arenaGroup?: string;
   turnTimeoutSeconds?: number;
+  stallTimeoutSeconds?: number;
   workerIndex?: number;
   portOffset?: number;
   failedProviders?: string[];
@@ -429,6 +440,7 @@ export interface TemplateWorkerSpec {
   verifyTimeoutSeconds?: number;
   maxVerifyRetries?: number;
   turnTimeoutSeconds?: number;
+  stallTimeoutSeconds?: number;
 }
 
 export interface SwarmTemplate {

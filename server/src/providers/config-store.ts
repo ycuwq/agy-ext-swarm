@@ -499,6 +499,16 @@ export function applyBuiltinOverride(
       }
       return inv;
     },
+    ...(base.onAbortTurn
+      ? {
+          onAbortTurn(ctx) {
+            const effectiveCtx = mergedEnv
+              ? { ...ctx, env: { ...mergedEnv, ...(ctx.env || {}) } }
+              : ctx;
+            return base.onAbortTurn!.call(overridden, effectiveCtx);
+          },
+        }
+      : {}),
   };
   return overridden;
 }

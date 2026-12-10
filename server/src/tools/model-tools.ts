@@ -372,6 +372,13 @@ export function registerModelTools(ctx: ToolContext): void {
           ),
         arena_group: z.string().optional().describe('Optional arena comparison group label.'),
         turn_timeout_seconds: z.number().int().min(0).max(MAX_TURN_TIMEOUT_SECONDS).optional(),
+        stall_timeout_seconds: z
+          .number()
+          .int()
+          .min(0)
+          .max(MAX_STALL_TIMEOUT_SECONDS)
+          .optional()
+          .describe('Optional per-worker stall timeout override in seconds (0 disables; defaults to swarm/provider default).'),
       },
     },
     guardNestedTool('ext_swarm_add', async (args) => {
@@ -400,6 +407,7 @@ export function registerModelTools(ctx: ToolContext): void {
         dependsOn: args.depends_on,
         arenaGroup: args.arena_group,
         turnTimeoutSeconds: args.turn_timeout_seconds,
+        stallTimeoutSeconds: args.stall_timeout_seconds,
       });
       const currentSwarm = store.getSwarm(res.swarmId);
       return textResult({
@@ -609,6 +617,14 @@ export function registerModelTools(ctx: ToolContext): void {
         custom_command: CustomCommandSchema.describe(
           'Inline custom CLI config if switching to provider="custom".',
         ),
+        stall_timeout_seconds: z
+          .number()
+          .int()
+          .min(0)
+          .max(MAX_STALL_TIMEOUT_SECONDS)
+          .nullable()
+          .optional()
+          .describe('Optional per-worker stall timeout override in seconds (0 disables, null clears override).'),
         model: z.string().optional().describe('New model ID to use on this worker.'),
         reasoning_effort: z
           .string()
@@ -641,6 +657,7 @@ export function registerModelTools(ctx: ToolContext): void {
         name: args.name,
         provider: args.provider,
         customCommand: toCustomProviderConfig(args.custom_command),
+        stallTimeoutSeconds: args.stall_timeout_seconds,
         model: args.model,
         reasoningEffort: args.reasoning_effort,
         fastMode: args.fast_mode,

@@ -402,6 +402,7 @@ export async function applyTemplate(
       verifyTimeoutSeconds: spec.verifyTimeoutSeconds,
       maxVerifyRetries: spec.maxVerifyRetries,
       turnTimeoutSeconds: spec.turnTimeoutSeconds,
+      stallTimeoutSeconds: spec.stallTimeoutSeconds,
     });
     added.push(...res.added);
     briefSeqs.push(...res.briefSeqs);

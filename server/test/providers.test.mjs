@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
 import { promisify } from 'node:util';
 import {
   chmodSync,
@@ -2146,8 +2148,8 @@ if (mode === 'hang') {
     );
     const addProps = toolByName.get('ext_swarm_add')?.inputSchema?.properties || {};
     assert.ok(
-      'turn_timeout_seconds' in addProps,
-      'ext_swarm_add must expose turn_timeout_seconds matching app_add_worker and runtime',
+      'turn_timeout_seconds' in addProps && 'stall_timeout_seconds' in addProps,
+      'ext_swarm_add must expose turn_timeout_seconds and stall_timeout_seconds matching app_add_worker and runtime',
     );
     assert.ok(
       'agent' in (toolByName.get('ext_swarm_read')?.inputSchema?.properties || {}),
@@ -5478,6 +5480,7 @@ process.exit(1);
     await testModelOptionsUnitAndMcp(tempRoot);
     await testAgyProviderUnitAndMcp(tempRoot);
     await testSecurityScopeAndResetUnitAndMcp(tempRoot);
+    await testHermesAdaptationUnitAndMcp(tempRoot);
 
     console.log('[providers.test] ALL PROVIDER & I18N CHECKS PASSED');
   } finally {
@@ -8754,6 +8757,23 @@ function testNewBuiltinProviders() {
   ]);
   assert.equal(hermesResumeInv.stdinText, 'Follow up');
 
+  assert.equal(hermes.defaultStallTimeoutSeconds, 900);
+  assert.deepEqual(hermes.parseStderrLine?.('Session: 20261210_140000_abc123'), [
+    { type: 'session', sessionId: '20261210_140000_abc123' },
+  ]);
+  assert.deepEqual(hermes.parseStderrLine?.('session_id: hs-42'), [
+    { type: 'session', sessionId: 'hs-42' },
+  ]);
+  assert.deepEqual(hermes.parseStderrLine?.('\x1b[2mSession: hs-ansi\x1b[0m'), [
+    { type: 'session', sessionId: 'hs-ansi' },
+  ]);
+  assert.deepEqual(hermes.parseStderrLine?.('Warning: something else'), []);
+  assert.deepEqual(hermes.parseStderrLine?.('Session: none'), []);
+  assert.deepEqual(hermes.parseStderrLine?.('Session: null'), []);
+  assert.deepEqual(hermes.parseStderrLine?.('Session: (none)'), []);
+  assert.deepEqual(hermes.parseStderrLine?.('Session: unknown'), []);
+  assert.deepEqual(hermes.parseStderrLine?.(''), []);
+
   assert.deepEqual(
     hermes.parseStdoutLine(
       JSON.stringify({ type: 'system', subtype: 'init', model: 'gemini-4-neon', session_id: 'hs-1' }),
@@ -8782,9 +8802,88 @@ function testNewBuiltinProviders() {
     ),
     [
       { type: 'session', sessionId: 'hs-1' },
-      { type: 'usage', inputTokens: 210, cacheReadTokens: 50, outputTokens: 80, totalTokens: 340 },
+      {
+        type: 'usage',
+        inputTokens: 210,
+        cacheReadTokens: 50,
+        outputTokens: 80,
+        totalTokens: 340,
+        cumulative: true,
+      },
       { type: 'final', text: 'All green', reasonKind: 'completed' },
     ],
+  );
+
+  // Hermes Gateway inclusive token format (`input = uncached + cache_read + cache_write`, `total = input + output`)
+  const hermesGwEvents = hermes.parseStdoutLine(
+    JSON.stringify({
+      type: 'result',
+      session_id: 'hs-gw',
+      exit_code: 0,
+      text: 'Gateway ok',
+      tokens: {
+        input: 2_150_000,
+        output: 20_000,
+        cache_read: 2_000_000,
+        cache_write: 50_000,
+        total: 2_170_000,
+      },
+    }),
+  );
+  const hermesGwUsage = hermesGwEvents.find((e) => e.type === 'usage');
+  assert.deepEqual(hermesGwUsage, {
+    type: 'usage',
+    inputTokens: 150_000,
+    cacheReadTokens: 2_000_000,
+    outputTokens: 20_000,
+    totalTokens: 2_170_000,
+    cumulative: true,
+  });
+  const hermesGwCost = calcMemberCost({
+    name: 'w-hermes-gw',
+    role: 'coder',
+    provider: 'hermes',
+    model: 'claude-sonnet-4-6',
+    workspaceMode: 'inherit',
+    permissionMode: 'workspace-write',
+    status: 'waiting',
+    turns: 1,
+    steps: 1,
+    lastReadSeq: 0,
+    pendingWake: false,
+    retryTurns: 0,
+    createdAt: '',
+    updatedAt: '',
+    usage: {
+      inputTokens: hermesGwUsage.inputTokens,
+      cacheReadTokens: hermesGwUsage.cacheReadTokens,
+      outputTokens: hermesGwUsage.outputTokens,
+      totalTokens: hermesGwUsage.totalTokens,
+    },
+  });
+  assert.ok(
+    hermesGwCost && Math.abs(hermesGwCost.amount - 1.35) < 1e-6,
+    `Expected $1.35 without cache_read double-counting, got ${JSON.stringify(hermesGwCost)}`,
+  );
+
+  // Gateway inclusive format when total is 0
+  assert.deepEqual(
+    hermes.parseStdoutLine(
+      JSON.stringify({
+        type: 'result',
+        exit_code: 0,
+        text: 'ok',
+        tokens: { input: 1000, output: 50, cache_read: 800, cache_write: 100, total: 0 },
+      }),
+    ).find((e) => e.type === 'usage'),
+    {
+      type: 'usage',
+      inputTokens: 200,
+      cacheReadTokens: 800,
+      outputTokens: 50,
+      totalTokens: 1050,
+      cumulative: true,
+    },
   );
 
   // 3. OpenCode adapter: invocation & stream parsing
@@ -9194,6 +9293,498 @@ function testNewBuiltinProviders() {
       else process.env[k] = v;
     }
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+function sendWsTextFrame(socket, text) {
+  const payload = Buffer.from(text, 'utf8');
+  let header;
+  if (payload.length < 126) {
+    header = Buffer.from([0x81, payload.length]);
+  } else if (payload.length < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x81;
+    header[1] = 126;
+    header.writeUInt16BE(payload.length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x81;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(payload.length), 2);
+  }
+  socket.write(Buffer.concat([header, payload]));
+}
+
+async function startMockHermesWsServer(onRpc) {
+  const calls = [];
+  const sockets = new Set();
+  const server = createServer((_req, res) => {
+    res.writeHead(404);
+    res.end();
+  });
+
+  server.on('upgrade', (req, socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    const wsKey = String(req.headers['sec-websocket-key'] || '');
+    const accept = createHash('sha1')
+      .update(`${wsKey}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest('base64');
+    const reqProtos = String(req.headers['sec-websocket-protocol'] || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const chosenProto = reqProtos.includes('hermes-gateway-v1') ? 'hermes-gateway-v1' : '';
+    const headers = [
+      'HTTP/1.1 101 Switching Protocols',
+      'Upgrade: websocket',
+      'Connection: Upgrade',
+      `Sec-WebSocket-Accept: ${accept}`,
+      ...(chosenProto ? [`Sec-WebSocket-Protocol: ${chosenProto}`] : []),
+      '',
+      '',
+    ];
+    socket.write(headers.join('\r\n'));
+
+    let buf = Buffer.alloc(0);
+    socket.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      while (buf.length >= 2) {
+        const opcode = buf[0] & 0x0f;
+        const masked = (buf[1] & 0x80) !== 0;
+        let payloadLen = buf[1] & 0x7f;
+        let offset = 2;
+        if (payloadLen === 126) {
+          if (buf.length < offset + 2) return;
+          payloadLen = buf.readUInt16BE(offset);
+          offset += 2;
+        } else if (payloadLen === 127) {
+          if (buf.length < offset + 8) return;
+          payloadLen = Number(buf.readBigUInt64BE(offset));
+          offset += 8;
+        }
+        let mask;
+        if (masked) {
+          if (buf.length < offset + 4) return;
+          mask = buf.subarray(offset, offset + 4);
+          offset += 4;
+        }
+        if (buf.length < offset + payloadLen) return;
+        const rawPayload = buf.subarray(offset, offset + payloadLen);
+        buf = buf.subarray(offset + payloadLen);
+
+        let data = rawPayload;
+        if (masked && mask) {
+          data = Buffer.alloc(payloadLen);
+          for (let i = 0; i < payloadLen; i += 1) {
+            data[i] = rawPayload[i] ^ mask[i % 4];
+          }
+        }
+        if (opcode === 0x8) {
+          try {
+            socket.end(Buffer.from([0x88, 0x00]));
+          } catch {
+            // Ignore
+          }
+          return;
+        }
+        if (opcode === 0x9) {
+          try {
+            socket.write(Buffer.concat([Buffer.from([0x8a, data.length]), data]));
+          } catch {
+            // Ignore
+          }
+          continue;
+        }
+        if (opcode === 0x1) {
+          const frame = JSON.parse(data.toString('utf8'));
+          calls.push({ method: frame.method, params: frame.params });
+          const reply = onRpc(frame);
+          if (reply?.error) {
+            sendWsTextFrame(
+              socket,
+              JSON.stringify({ jsonrpc: '2.0', id: frame.id, error: reply.error }),
+            );
+          } else {
+            sendWsTextFrame(
+              socket,
+              JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: reply?.result ?? {} }),
+            );
+          }
+        }
+      }
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  return {
+    url: `ws://127.0.0.1:${port}/api/ws`,
+    calls,
+    async close() {
+      for (const s of sockets) {
+        try {
+          s.destroy();
+        } catch {
+          // Ignore
+        }
+      }
+      await new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+async function testHermesAdaptationUnitAndMcp(tempRoot) {
+  console.log('[providers.test] Running Hermes gateway/stall/stderr/usage adaptation MCP tests...');
+  const hermesRoot = join(tempRoot, 'hermes-suite');
+  const hermesRepo = join(hermesRoot, 'repo');
+  const hermesData = join(hermesRoot, 'data');
+  const hermesBinDir = join(hermesRoot, 'bin');
+  const hermesHome = join(hermesRoot, 'hermes-home');
+  mkdirSync(hermesRepo, { recursive: true });
+  mkdirSync(hermesData, { recursive: true });
+  mkdirSync(hermesBinDir, { recursive: true });
+  mkdirSync(hermesHome, { recursive: true });
+
+  runGit(hermesRepo, ['init']);
+  runGit(hermesRepo, ['config', 'user.email', 'test@example.com']);
+  runGit(hermesRepo, ['config', 'user.name', 'Hermes Test']);
+  writeFileSync(join(hermesRepo, 'README.md'), 'hermes\n', 'utf8');
+  runGit(hermesRepo, ['add', 'README.md']);
+  runGit(hermesRepo, ['commit', '-m', 'init']);
+
+  const hermesLog = join(hermesData, 'hermes-mock.jsonl');
+  const claudeLog = join(hermesData, 'claude-fallback.jsonl');
+  const mockHermesBin = writeExecutableNodeScript(
+    hermesBinDir,
+    'hermes',
+    `
+import { appendFileSync, readFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+if (args[0] === 'gateway' && args[1] === 'attach') {
+  console.log(JSON.stringify({
+    state: 'ready',
+    url: process.env.HERMES_MOCK_WS_URL,
+    protocol: 'hermes-gateway-v1',
+    protocols: ['hermes-gateway-v1', 'hermes-gateway-ticket.test-secret'],
+    ticket: 'test-secret',
+  }));
+  process.exit(0);
+}
+const prompt = readFileSync(0, 'utf8');
+appendFileSync(${JSON.stringify(hermesLog)}, JSON.stringify({ args, prompt }) + '\\n', 'utf8');
+const hasResume = args.includes('--resume');
+
+if (prompt.includes('[CASE1:stall-with-session]')) {
+  console.log(JSON.stringify({ type: 'system', subtype: 'init', model: 'test-model', session_id: '' }));
+  console.error('Session: hs-live-1');
+  setInterval(() => {}, 1000);
+} else if (prompt.includes('[CASE2:stall-no-session]')) {
+  console.log(JSON.stringify({ type: 'system', subtype: 'init', model: 'test-model', session_id: '' }));
+  setInterval(() => {}, 1000);
+} else if (prompt.includes('[CASE3:usage-turn1]')) {
+  console.error('Session: hs-usage-1');
+  console.log(JSON.stringify({ type: 'system', subtype: 'init', model: 'claude-sonnet-4-6', session_id: '' }));
+  console.log(JSON.stringify({
+    type: 'result',
+    session_id: 'hs-usage-1',
+    exit_code: 0,
+    text: '@coordinator Turn 1 done',
+    tokens: { input: 1000, output: 100, cache_read: 800, cache_write: 50, total: 1100 },
+  }));
+} else if (hasResume && prompt.includes('[CASE3:follow1]')) {
+  console.log(JSON.stringify({ type: 'system', subtype: 'init', model: 'claude-sonnet-4-6', session_id: '' }));
+  console.log(JSON.stringify({
+    type: 'result',
+    session_id: 'hs-usage-1',
+    exit_code: 0,
+    text: '@coordinator Turn 2 done',
+    tokens: { input: 2500, output: 250, cache_read: 2100, cache_write: 100, total: 2750 },
+  }));
+} else if (hasResume && prompt.includes('[CASE3:follow2]')) {
+  console.log(JSON.stringify({ type: 'system', subtype: 'init', model: 'claude-sonnet-4-6', session_id: '' }));
+  console.log(JSON.stringify({
+    type: 'result',
+    session_id: 'hs-usage-1',
+    exit_code: 0,
+    text: '@coordinator Turn 3 done',
+    tokens: { input: 500, output: 50, cache_read: 300, cache_write: 20, total: 550 },
+  }));
+} else if (hasResume) {
+  console.log(JSON.stringify({ type: 'system', subtype: 'init', model: 'test-model', session_id: 'hs-live-1' }));
+  console.log(JSON.stringify({
+    type: 'result',
+    session_id: 'hs-live-1',
+    exit_code: 0,
+    text: '@coordinator [done] Resumed cleanly',
+    tokens: { input: 100, output: 20, cache_read: 0, cache_write: 0, total: 120 },
+  }));
+} else {
+  console.log(JSON.stringify({
+    type: 'result',
+    exit_code: 0,
+    text: '@coordinator [done] ok',
+    tokens: { input: 10, output: 5, cache_read: 0, cache_write: 0, total: 15 },
+  }));
+}
+`,
+  );
+  const mockClaudeFallback = writeExecutableNodeScript(
+    hermesBinDir,
+    'claude-fallback',
+    `
+import { appendFileSync, readFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(claudeLog)}, readFileSync(0, 'utf8') + '\\n', 'utf8');
+console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'cl-fb-1' }));
+console.log(JSON.stringify({ type: 'result', result: '@coordinator [done] fallback', is_error: false }));
+`,
+  );
+
+  const wsServer = await startMockHermesWsServer((frame) => {
+    if (frame.method === 'session.resume') {
+      return {
+        result: {
+          stored_session_id: frame.params?.session_id || 'hs-live-1',
+          running: true,
+          execution_generation: 7,
+        },
+      };
+    }
+    if (frame.method === 'session.interrupt') {
+      return { result: { interrupted: true } };
+    }
+    return { result: {} };
+  });
+
+  const hClient = new Client({ name: 'hermes-e2e', version: '1.0.0' }, { capabilities: {} });
+  const hTransport = new StdioClientTransport({
+    command: process.execPath,
+    args: [DIST_INDEX, `--data-dir=${hermesData}`, `--plugin-root=${PLUGIN_ROOT}`],
+    env: {
+      ...process.env,
+      HERMES_HOME: hermesHome,
+      HERMES_MOCK_WS_URL: wsServer.url,
+      PATH: `${hermesBinDir}${delimiter}${dirname(process.execPath)}${delimiter}${process.env.PATH || ''}`,
+    },
+    stderr: 'pipe',
+  });
+
+  await hClient.connect(hTransport);
+  try {
+    await hClient.callTool({
+      name: 'app_save_provider_config',
+      arguments: {
+        upsert_providers: [
+          {
+            id: 'hermes',
+            config: { enabled: true, command: mockHermesBin },
+          },
+          {
+            id: 'claude',
+            config: { enabled: true, command: mockClaudeFallback },
+          },
+        ],
+      },
+    });
+
+    // Case 1: Early stderr Session: capture + step-0 stall + Gateway session.interrupt + sessionId preserved + --resume succeeds
+    const c1Create = parseJsonToolResult(
+      await hClient.callTool({
+        name: 'ext_swarm_create',
+        arguments: { title: 'Hermes Case 1', repo_root: hermesRepo, default_provider: 'hermes' },
+      }),
+    );
+    const c1SwarmId = c1Create.swarm.id;
+    const c1Add = parseJsonToolResult(
+      await hClient.callTool({
+        name: 'ext_swarm_add',
+        arguments: {
+          swarm_id: c1SwarmId,
+          name: 'w-stall',
+          provider: 'hermes',
+          workspace: 'inherit',
+          stall_timeout_seconds: 1,
+          brief: '[CASE1:stall-with-session]',
+        },
+      }),
+    );
+    assert.equal(c1Add.added[0].stallTimeoutSeconds, 1);
+
+    const c1Wait1 = parseJsonToolResult(
+      await hClient.callTool({
+        name: 'ext_swarm_wait',
+        arguments: { swarm_id: c1SwarmId, until: 'all_idle', timeout_seconds: 15 },
+      }),
+    );
+    assert.equal(c1Wait1.timedOut, false);
+    const stalledMember = c1Wait1.swarm.members['w-stall'];
+    assert.equal(stalledMember.status, 'failed');
+    assert.equal(
+      stalledMember.sessionId,
+      'hs-live-1',
+      'Early stderr Session: must be preserved across step-0 stall timeout',
+    );
+    assert.equal(
+      (stalledMember.lastError || '').includes('test-secret'),
+      false,
+      'Attach ticket secret must never leak into lastError',
+    );
+    assert.ok(
+      wsServer.calls.some(
+        (c) =>
+          c.method === 'session.resume' &&
+          c.params?.session_id === 'hs-live-1' &&
+          c.params?.omit_messages === true,
+      ),
+      'Abort must query Hermes gateway session.resume',
+    );
+    assert.ok(
+      wsServer.calls.some(
+        (c) =>
+          c.method === 'session.interrupt' &&
+          c.params?.session_id === 'hs-live-1' &&
+          c.params?.execution_generation === 7,
+      ),
+      'Abort must send Hermes gateway session.interrupt with execution_generation',
+    );
+
+    const c1Retry = parseJsonToolResult(
+      await hClient.callTool({
+        name: 'ext_swarm_update_worker',
+        arguments: { swarm_id: c1SwarmId, name: 'w-stall', retry: true },
+      }),
+    );
+    assert.equal(c1Retry.queued, true);
+    const c1Wait2 = parseJsonToolResult(
+      await hClient.callTool({
+        name: 'ext_swarm_wait',
+        arguments: { swarm_id: c1SwarmId, until: 'all_idle', timeout_seconds: 15 },
+      }),
+    );
+    assert.equal(c1Wait2.swarm.members['w-stall'].status, 'waiting');
+    const hermesCalls = readFileSync(hermesLog, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+    const resumedCall = hermesCalls.find((r) => r.args.includes('--resume'));
+    assert.ok(resumedCall, 'Retry must invoke hermes with --resume');
+    assert.equal(resumedCall.args[resumedCall.args.indexOf('--resume') + 1], 'hs-live-1');
+
+    // Case 2: Unconfirmed Hermes abort blocks autoFailover on same worktree
+    const c2Create = parseJsonToolResult(
+      await hClient.callTool({
+        name: 'ext_swarm_create',
+        arguments: {
+          title: 'Hermes Case 2',
+          repo_root: hermesRepo,
+          default_provider: 'hermes',
+          active_providers: ['hermes', 'claude'],
+          routing_policy: {
+            auto_failover: true,
+            writer_providers: ['hermes', 'claude'],
+          },
+          stall_timeout_seconds: 1,
+        },
+      }),
+    );
+    const c2SwarmId = c2Create.swarm.id;
+    await hClient.callTool({
+      name: 'ext_swarm_add',
+      arguments: {
+        swarm_id: c2SwarmId,
+        name: 'w-nosid',
+        provider: 'hermes',
+        workspace: 'inherit',
+        brief: '[CASE2:stall-no-session]',
+      },
+    });
+    const c2Wait = parseJsonToolResult(
+      await hClient.callTool({
+        name: 'ext_swarm_wait',
+        arguments: { swarm_id: c2SwarmId, until: 'all_idle', timeout_seconds: 15 },
+      }),
+    );
+    const noSidMember = c2Wait.swarm.members['w-nosid'];
+    assert.equal(noSidMember.provider, 'hermes', 'Must not failover when Hermes abort is unconfirmed');
+    assert.equal(noSidMember.status, 'failed');
+    assert.match(noSidMember.lastError || '', /auto-failover skipped|Background runtime/i);
+    assert.equal(existsSync(claudeLog), false, 'Fallback provider must not run on same worktree');
+
+    // Case 3: Multi-turn --resume cumulative usage deduplication & cache-eviction reset
+    const c3Create = parseJsonToolResult(
+      await hClient.callTool({
+        name: 'ext_swarm_create',
+        arguments: { title: 'Hermes Case 3', repo_root: hermesRepo, default_provider: 'hermes' },
+      }),
+    );
+    const c3SwarmId = c3Create.swarm.id;
+    await hClient.callTool({
+      name: 'ext_swarm_add',
+      arguments: {
+        swarm_id: c3SwarmId,
+        name: 'w-usage',
+        provider: 'hermes',
+        model: 'claude-sonnet-4-6',
+        workspace: 'inherit',
+        brief: '[CASE3:usage-turn1]',
+      },
+    });
+    const c3W1 = parseJsonToolResult(
+      await hClient.callTool({
+        name: 'ext_swarm_wait',
+        arguments: { swarm_id: c3SwarmId, until: 'all_idle', timeout_seconds: 15 },
+      }),
+    );
+    assert.deepEqual(c3W1.swarm.members['w-usage'].usage, {
+      inputTokens: 200,
+      cacheReadTokens: 800,
+      outputTokens: 100,
+      totalTokens: 1100,
+    });
+    assert.equal(
+      c3W1.swarm.members['w-usage'].sessionUsageBaseline,
+      undefined,
+      'Internal sessionUsageBaseline must be redacted from model-facing member state',
+    );
+
+    await hClient.callTool({
+      name: 'ext_swarm_post',
+      arguments: { swarm_id: c3SwarmId, text: '@w-usage [CASE3:follow1]' },
+    });
+    const c3W2 = parseJsonToolResult(
+      await hClient.callTool({
+        name: 'ext_swarm_wait',
+        arguments: { swarm_id: c3SwarmId, until: 'all_idle', timeout_seconds: 15 },
+      }),
+    );
+    assert.deepEqual(c3W2.swarm.members['w-usage'].usage, {
+      inputTokens: 400,
+      cacheReadTokens: 2100,
+      outputTokens: 250,
+      totalTokens: 2750,
+    });
+
+    await hClient.callTool({
+      name: 'ext_swarm_post',
+      arguments: { swarm_id: c3SwarmId, text: '@w-usage [CASE3:follow2]' },
+    });
+    const c3W3 = parseJsonToolResult(
+      await hClient.callTool({
+        name: 'ext_swarm_wait',
+        arguments: { swarm_id: c3SwarmId, until: 'all_idle', timeout_seconds: 15 },
+      }),
+    );
+    assert.deepEqual(c3W3.swarm.members['w-usage'].usage, {
+      inputTokens: 600,
+      cacheReadTokens: 2400,
+      outputTokens: 300,
+      totalTokens: 3300,
+    });
+  } finally {
+    await hClient.close().catch(() => {});
+    await wsServer.close().catch(() => {});
   }
 }
 

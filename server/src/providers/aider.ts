@@ -1,16 +1,11 @@
 import { sanitizeReasoningEffort } from '../../shared/model-options.js';
 import {
   isValidObservedModelId,
+  stripAnsi,
   toNonNegFinite,
   type CliProviderAdapter,
   type ParsedProviderEvent,
 } from './shared.js';
-
-function stripAnsi(raw: string): string {
-  return raw
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
-    .replace(/[\u001b\u009b][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><~]/g, '');
-}
 
 function parseScaledTokenCount(raw: string): number {
   const m = /^([0-9]+(?:\.[0-9]+)?)\s*([kKmM]?)$/.exec(raw.trim());

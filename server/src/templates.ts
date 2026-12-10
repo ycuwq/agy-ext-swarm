@@ -4,6 +4,7 @@ import { sanitizeReasoningEffort } from '../shared/model-options.js';
 import { validateWorkerName } from './mentions.js';
 import { atomicWriteJson } from './store.js';
 import {
+  MAX_STALL_TIMEOUT_SECONDS,
   MAX_TURN_TIMEOUT_SECONDS,
   type PermissionMode,
   type SwarmTemplate,
@@ -206,6 +207,10 @@ function sanitizeWorkerSpec(raw: unknown): TemplateWorkerSpec | null {
     typeof r.turnTimeoutSeconds === 'number' && Number.isFinite(r.turnTimeoutSeconds)
       ? Math.min(MAX_TURN_TIMEOUT_SECONDS, Math.max(0, Math.floor(r.turnTimeoutSeconds)))
       : undefined;
+  const stallTimeoutSeconds =
+    typeof r.stallTimeoutSeconds === 'number' && Number.isFinite(r.stallTimeoutSeconds)
+      ? Math.min(MAX_STALL_TIMEOUT_SECONDS, Math.max(0, Math.floor(r.stallTimeoutSeconds)))
+      : undefined;
   const scopeMode =
     r.scopeMode === 'warn' ? 'warn' : r.scopeMode === 'enforce' ? 'enforce' : undefined;
   const reasoningEffort = sanitizeReasoningEffort(r.reasoningEffort);
@@ -231,6 +236,7 @@ function sanitizeWorkerSpec(raw: unknown): TemplateWorkerSpec | null {
     ...(verifyTimeoutSeconds !== undefined ? { verifyTimeoutSeconds } : {}),
     ...(maxVerifyRetries !== undefined ? { maxVerifyRetries } : {}),
     ...(turnTimeoutSeconds !== undefined ? { turnTimeoutSeconds } : {}),
+    ...(stallTimeoutSeconds !== undefined ? { stallTimeoutSeconds } : {}),
   };
 }
 

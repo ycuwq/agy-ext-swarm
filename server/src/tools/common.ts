@@ -8,6 +8,7 @@ import type { SwarmRuntime } from '../runner.js';
 import type { SwarmStore } from '../store.js';
 import { getTemplatesSnapshot } from '../templates.js';
 import {
+  MAX_STALL_TIMEOUT_SECONDS,
   MAX_TURN_TIMEOUT_SECONDS,
   type CustomProviderConfig,
   type MemberState,
@@ -183,6 +184,7 @@ export const TemplateWorkerInputSchema = z.object({
   verifyTimeoutSeconds: z.number().int().min(10).max(1800).optional(),
   maxVerifyRetries: z.number().int().min(0).max(5).optional(),
   turnTimeoutSeconds: z.number().int().min(0).max(MAX_TURN_TIMEOUT_SECONDS).optional(),
+  stallTimeoutSeconds: z.number().int().min(0).max(MAX_STALL_TIMEOUT_SECONDS).optional(),
 });
 
 export const UpsertTemplateSchema = z.object({
@@ -278,20 +280,26 @@ export function redactProviderForModel(
 }
 
 export function redactMemberForModel(member: MemberState): MemberState {
-  const customConfig = member.customConfig;
-  const rawEnv = customConfig?.env;
-  if (!customConfig || !rawEnv || Object.keys(rawEnv).length === 0) return member;
-  const redactedEnv: Record<string, string> = {};
-  for (const key of Object.keys(rawEnv).sort()) {
-    redactedEnv[key] = '***';
+  const hasBaseline = member.sessionUsageBaseline !== undefined;
+  const rawEnv = member.customConfig?.env;
+  const hasEnv = Boolean(member.customConfig && rawEnv && Object.keys(rawEnv).length > 0);
+  if (!hasBaseline && !hasEnv) return member;
+
+  const copy: MemberState = { ...member };
+  if (hasBaseline) {
+    delete copy.sessionUsageBaseline;
   }
-  return {
-    ...member,
-    customConfig: {
-      ...customConfig,
+  if (hasEnv && copy.customConfig && rawEnv) {
+    const redactedEnv: Record<string, string> = {};
+    for (const key of Object.keys(rawEnv).sort()) {
+      redactedEnv[key] = '***';
+    }
+    copy.customConfig = {
+      ...copy.customConfig,
       env: redactedEnv,
-    },
-  };
+    };
+  }
+  return copy;
 }
 
 export function redactSwarmForModel(swarm: SwarmState): SwarmState {

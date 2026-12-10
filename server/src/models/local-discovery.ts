@@ -7,7 +7,7 @@ import {
   parseEffortFromModelName,
   sanitizeReasoningEffort,
 } from '../../shared/model-options.js';
-import { dedupeStrings, isPlainRecord } from '../providers/shared.js';
+import { dedupeStrings, isPlainRecord, stripAnsi } from '../providers/shared.js';
 import type { ModelCapabilities } from '../types.js';
 
 export { dedupeStrings as dedupeModelIds };
@@ -894,12 +894,6 @@ export function detectCustomLocalModels(providerId: string, command?: string): L
     return detectAiderModels();
   }
   return { models: [] };
-}
-
-function stripAnsi(raw: string): string {
-  return raw
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
-    .replace(/[\u001b\u009b][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><~]/g, '');
 }
 
 const MODEL_ID_TOKEN_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{1,127}$/;

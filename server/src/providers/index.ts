@@ -60,6 +60,8 @@ export {
   toNonNegFinite,
   type CliProviderAdapter,
   type ParsedProviderEvent,
+  type ProviderAbortContext,
+  type ProviderAbortResult,
   type ProviderRunContext,
 } from './shared.js';
 export { dshAdapter } from './dsh.js';

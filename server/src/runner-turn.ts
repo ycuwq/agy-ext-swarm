@@ -10,6 +10,8 @@ import {
   resolveExecutable,
   resolveProviderAdapter,
   sanitizeReasoningEffort,
+  type ParsedProviderEvent,
+  type ProviderAbortResult,
 } from './providers/index.js';
 import { finalizeSuccessfulTurn, type PostTurnHost } from './runner-postturn.js';
 import { terminateProcessTreeWithEscalation } from './runner-process.js';
@@ -29,6 +31,23 @@ import { buildAugmentedEnv } from './worktree.js';
 const INVALID_SESSION_ERROR_RE =
   /(?:empty\s+conversation\s+id|invalid\s+(?:session|conversation)\s*id|(?:session|conversation)\s*(?:id\s*)?(?:not\s+found|expired|missing|unknown|does\s+not\s+exist)|no\s+such\s+(?:session|conversation))/i;
 
+function drainLines(buffer: string, onLine: (line: string) => void): string {
+  let nlIdx = buffer.indexOf('\n');
+  while (nlIdx !== -1) {
+    onLine(buffer.slice(0, nlIdx));
+    buffer = buffer.slice(nlIdx + 1);
+    nlIdx = buffer.indexOf('\n');
+  }
+  return buffer;
+}
+
+function setMemberSessionId(member: MemberState, sessionId: string): void {
+  if (member.sessionUsageBaseline && member.sessionUsageBaseline.sessionId !== sessionId) {
+    member.sessionUsageBaseline = undefined;
+  }
+  member.sessionId = sessionId;
+}
+
 export interface QueuedTask {
   swarmId: string;
   memberName: string;
@@ -47,7 +66,11 @@ export interface TurnHost {
   readonly store: SwarmStore;
   readonly boardCli: string;
   procKey(swarmId: string, memberName: string): string;
-  trackProcess(key: string, proc: ChildProcessWithoutNullStreams): void;
+  trackProcess(
+    key: string,
+    proc: ChildProcessWithoutNullStreams,
+    abort?: (reason: 'kill', timeoutMs?: number) => Promise<unknown>,
+  ): void;
   untrackProcess(key: string): void;
   dropQueuedTasks(swarmId: string): void;
   enqueueTask(
@@ -126,6 +149,10 @@ export async function runWorkerTurn(
   let invocation: ReturnType<typeof adapter.buildInvocation>;
   let logPath = '';
   let logStream: WriteStream | undefined;
+  let env: NodeJS.ProcessEnv = {};
+  let abortWithAdapter:
+    | ((reason: 'stall' | 'hard' | 'kill', timeoutMs?: number) => Promise<ProviderAbortResult>)
+    | undefined;
   let proc: ChildProcessWithoutNullStreams;
 
   try {
@@ -181,7 +208,7 @@ export async function runWorkerTurn(
     }
 
     const swarmDir = host.store.getSwarmDir(swarmId);
-    const env = buildAugmentedEnv({
+    env = buildAugmentedEnv({
       ...invocation.env,
       EXT_SWARM_DIR: swarmDir,
       EXT_SWARM_AGENT: member.name,
@@ -202,7 +229,24 @@ export async function runWorkerTurn(
       detached: process.platform !== 'win32',
       ...(spawnCmd.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
-    host.trackProcess(key, proc);
+    if (adapter.onAbortTurn) {
+      const onAbortTurn = adapter.onAbortTurn.bind(adapter);
+      abortWithAdapter = (reason, timeoutMs) => {
+        const latestSid =
+          host.store.tryGetSwarm(swarmId)?.members[member.name]?.sessionId ?? member.sessionId;
+        return onAbortTurn({
+          sessionId: latestSid,
+          cwd: member.cwd,
+          reason,
+          env,
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        }).catch((err) => ({
+          confirmedStopped: false,
+          detail: err instanceof Error ? err.message : String(err),
+        }));
+      };
+    }
+    host.trackProcess(key, proc, abortWithAdapter);
   } catch (err) {
     logStream?.end();
     host.untrackProcess(key);
@@ -219,10 +263,18 @@ export async function runWorkerTurn(
           0,
           member.turnTimeoutSeconds ?? swarm.turnTimeoutSeconds ?? DEFAULT_TURN_TIMEOUT_SECONDS,
         );
-  const stallTimeoutSec = Math.max(0, swarm.stallTimeoutSeconds ?? DEFAULT_STALL_TIMEOUT_SECONDS);
+  const baseStallTimeoutSec =
+    member.stallTimeoutSeconds !== undefined
+      ? member.stallTimeoutSeconds
+      : swarm.stallTimeoutSeconds === DEFAULT_STALL_TIMEOUT_SECONDS &&
+          adapter.defaultStallTimeoutSeconds !== undefined
+        ? Math.max(swarm.stallTimeoutSeconds, adapter.defaultStallTimeoutSeconds)
+        : (swarm.stallTimeoutSeconds ?? DEFAULT_STALL_TIMEOUT_SECONDS);
+  const stallTimeoutSec = Math.max(0, Math.floor(baseStallTimeoutSec));
   let lastActivityAt = Date.now();
   let timedOutReason = '';
   let timedOutKind: 'hard' | 'stall' | '' = '';
+  let abortResult: ProviderAbortResult | undefined;
   let timeoutTermination: Promise<void> | undefined;
   let turnTimer: NodeJS.Timeout | undefined;
   let stallInterval: NodeJS.Timeout | undefined;
@@ -231,7 +283,14 @@ export async function runWorkerTurn(
     if (timedOutReason) return;
     timedOutKind = kind;
     timedOutReason = reasonText;
-    timeoutTermination = terminateProcessTreeWithEscalation(proc, 3000);
+    const processKill = terminateProcessTreeWithEscalation(proc, 3000);
+    if (abortWithAdapter) {
+      timeoutTermination = Promise.all([processKill, abortWithAdapter(kind)]).then(([, res]) => {
+        abortResult = res;
+      });
+    } else {
+      timeoutTermination = processKill;
+    }
   };
 
   if (turnTimeoutSec > 0) {
@@ -268,6 +327,7 @@ export async function runWorkerTurn(
   let stdoutBuffer = '';
   let stdoutAll = '';
   let stderrBuffer = '';
+  let stderrLineBuffer = '';
   const textChunks: string[] = [];
   let finalText = '';
   let finalReasonKind = '';
@@ -276,14 +336,7 @@ export async function runWorkerTurn(
   let sawStepThisTurn = 0;
   let sawToolCallThisTurn = false;
 
-  const handleLine = (rawLine: string) => {
-    const line = rawLine.trim();
-    if (!line) return;
-    if (logStream) {
-      logStream.write(line + '\n');
-    }
-
-    const events = adapter.parseStdoutLine(line);
+  const applyProviderEvents = (events: ParsedProviderEvent[]) => {
     if (events.length === 0) return;
 
     const currentSwarm = host.store.tryGetSwarm(swarmId);
@@ -292,7 +345,7 @@ export async function runWorkerTurn(
 
     for (const ev of events) {
       if (ev.type === 'session') {
-        currentMember.sessionId = ev.sessionId;
+        setMemberSessionId(currentMember, ev.sessionId);
         host.store.upsertMember(swarmId, currentMember);
       } else if (ev.type === 'turn_start') {
         sawTurnStart = true;
@@ -305,13 +358,54 @@ export async function runWorkerTurn(
         currentMember.activity = `step ${currentMember.steps}...`;
         host.store.upsertMember(swarmId, currentMember, { immediate: false });
       } else if (ev.type === 'usage') {
-        currentMember.usage.inputTokens += ev.inputTokens;
-        currentMember.usage.outputTokens += ev.outputTokens;
-        currentMember.usage.totalTokens += ev.totalTokens;
-        currentMember.usage.cacheReadTokens += ev.cacheReadTokens;
-        if (ev.costUsd !== undefined && Number.isFinite(ev.costUsd) && ev.costUsd >= 0) {
+        let deltaInput = ev.inputTokens;
+        let deltaOutput = ev.outputTokens;
+        let deltaCacheRead = ev.cacheReadTokens;
+        let deltaTotal = ev.totalTokens;
+        let deltaCost =
+          ev.costUsd !== undefined && Number.isFinite(ev.costUsd) && ev.costUsd >= 0
+            ? ev.costUsd
+            : undefined;
+        if (ev.cumulative) {
+          const activeSid = currentMember.sessionId?.trim() || '';
+          const prev = currentMember.sessionUsageBaseline;
+          const sameSession = Boolean(prev && activeSid && prev.sessionId === activeSid);
+          const counterReset =
+            !sameSession ||
+            ev.totalTokens < prev!.totalTokens ||
+            ev.inputTokens + ev.cacheReadTokens < prev!.inputTokens + prev!.cacheReadTokens ||
+            ev.outputTokens < prev!.outputTokens;
+          if (!counterReset) {
+            deltaInput = Math.max(0, ev.inputTokens - prev!.inputTokens);
+            deltaOutput = Math.max(0, ev.outputTokens - prev!.outputTokens);
+            deltaCacheRead = Math.max(0, ev.cacheReadTokens - prev!.cacheReadTokens);
+            deltaTotal = Math.max(0, ev.totalTokens - prev!.totalTokens);
+            if (deltaCost !== undefined) {
+              deltaCost = Math.max(0, deltaCost - (prev!.reportedCostUsd ?? 0));
+            }
+          }
+          if (activeSid) {
+            currentMember.sessionUsageBaseline = {
+              sessionId: activeSid,
+              inputTokens: ev.inputTokens,
+              outputTokens: ev.outputTokens,
+              cacheReadTokens: ev.cacheReadTokens,
+              totalTokens: ev.totalTokens,
+              ...(deltaCost !== undefined
+                ? { reportedCostUsd: ev.costUsd }
+                : prev?.reportedCostUsd !== undefined && !counterReset
+                  ? { reportedCostUsd: prev.reportedCostUsd }
+                  : {}),
+            };
+          }
+        }
+        currentMember.usage.inputTokens += deltaInput;
+        currentMember.usage.outputTokens += deltaOutput;
+        currentMember.usage.totalTokens += deltaTotal;
+        currentMember.usage.cacheReadTokens += deltaCacheRead;
+        if (deltaCost !== undefined) {
           currentMember.usage.reportedCostUsd =
-            (currentMember.usage.reportedCostUsd ?? 0) + ev.costUsd;
+            (currentMember.usage.reportedCostUsd ?? 0) + deltaCost;
         }
         host.store.upsertMember(swarmId, currentMember, { immediate: false });
       } else if (ev.type === 'tool_call') {
@@ -322,7 +416,7 @@ export async function runWorkerTurn(
         textChunks.push(ev.text);
       } else if (ev.type === 'final') {
         if (ev.sessionId) {
-          currentMember.sessionId = ev.sessionId;
+          setMemberSessionId(currentMember, ev.sessionId);
           host.store.upsertMember(swarmId, currentMember);
         }
         if (ev.text !== undefined) {
@@ -392,6 +486,22 @@ export async function runWorkerTurn(
     }
   };
 
+  const handleLine = (rawLine: string) => {
+    const line = rawLine.trim();
+    if (!line) return;
+    if (logStream) {
+      logStream.write(line + '\n');
+    }
+    applyProviderEvents(adapter.parseStdoutLine(line));
+  };
+
+  const handleStderrLine = (rawLine: string) => {
+    if (!adapter.parseStderrLine) return;
+    const line = rawLine.trim();
+    if (!line) return;
+    applyProviderEvents(adapter.parseStderrLine(line));
+  };
+
   const stdoutDecoder = new StringDecoder('utf8');
   const stderrDecoder = new StringDecoder('utf8');
 
@@ -402,21 +512,21 @@ export async function runWorkerTurn(
     if (stdoutAll.length > 262144) {
       stdoutAll = stdoutAll.slice(-262144);
     }
-    stdoutBuffer += str;
-    let nlIdx = stdoutBuffer.indexOf('\n');
-    while (nlIdx !== -1) {
-      const line = stdoutBuffer.slice(0, nlIdx);
-      stdoutBuffer = stdoutBuffer.slice(nlIdx + 1);
-      handleLine(line);
-      nlIdx = stdoutBuffer.indexOf('\n');
-    }
+    stdoutBuffer = drainLines(stdoutBuffer + str, handleLine);
   });
 
   proc.stderr.on('data', (chunk: Buffer) => {
     lastActivityAt = Date.now();
-    stderrBuffer += stderrDecoder.write(chunk);
+    const str = stderrDecoder.write(chunk);
+    stderrBuffer += str;
     if (stderrBuffer.length > 8000) {
       stderrBuffer = stderrBuffer.slice(-8000);
+    }
+    if (adapter.parseStderrLine) {
+      stderrLineBuffer = drainLines(stderrLineBuffer + str, handleStderrLine);
+      if (stderrLineBuffer.length > 16384) {
+        stderrLineBuffer = stderrLineBuffer.slice(-16384);
+      }
     }
   });
 
@@ -435,16 +545,22 @@ export async function runWorkerTurn(
       const trailingOut = stdoutDecoder.end();
       if (trailingOut) {
         stdoutAll += trailingOut;
-        stdoutBuffer += trailingOut;
-        let nlIdx = stdoutBuffer.indexOf('\n');
-        while (nlIdx !== -1) {
-          const line = stdoutBuffer.slice(0, nlIdx);
-          stdoutBuffer = stdoutBuffer.slice(nlIdx + 1);
-          handleLine(line);
-          nlIdx = stdoutBuffer.indexOf('\n');
+        stdoutBuffer = drainLines(stdoutBuffer + trailingOut, handleLine);
+      }
+      const trailingErr = stderrDecoder.end();
+      if (trailingErr) {
+        stderrBuffer += trailingErr;
+        if (adapter.parseStderrLine) {
+          stderrLineBuffer += trailingErr;
         }
       }
-      stderrBuffer += stderrDecoder.end();
+      if (adapter.parseStderrLine) {
+        stderrLineBuffer = drainLines(stderrLineBuffer, handleStderrLine);
+        if (stderrLineBuffer.trim()) {
+          handleStderrLine(stderrLineBuffer);
+          stderrLineBuffer = '';
+        }
+      }
       if (stdoutBuffer.trim()) {
         handleLine(stdoutBuffer);
         stdoutBuffer = '';
@@ -473,7 +589,7 @@ export async function runWorkerTurn(
       if (!finalText && adapter.finalizeOutput) {
         const finalized = adapter.finalizeOutput(stdoutAll, textChunks.join(''));
         finalText = finalized.finalText;
-        if (finalized.sessionId) latestMember.sessionId = finalized.sessionId;
+        if (finalized.sessionId) setMemberSessionId(latestMember, finalized.sessionId);
         if (finalized.reasonKind) finalReasonKind = finalized.reasonKind;
         if (finalized.errorText) turnErrorText = finalized.errorText;
         if (!adapter.supportsStreamEvents && finalText) {
@@ -502,6 +618,9 @@ export async function runWorkerTurn(
         (finalReasonKind && finalReasonKind !== 'completed');
 
       if (failed) {
+        const unconfirmedAbort = Boolean(
+          timedOutKind && adapter.onAbortTurn && !abortResult?.confirmedStopped,
+        );
         const recentMsgsBeforeFail = host.store.readBoard(swarmId, turnStartedHeadSeq, 200);
         const postedTerminalSelfThisTurn = recentMsgsBeforeFail.some(
           (m) =>
@@ -509,6 +628,7 @@ export async function runWorkerTurn(
         );
         const canAutoConverge =
           timedOutKind === 'hard' &&
+          !unconfirmedAbort &&
           !task.isTimeoutConvergence &&
           Boolean(latestMember.sessionId) &&
           adapter.supportsSessionResume &&
@@ -568,21 +688,27 @@ export async function runWorkerTurn(
             latestMember.modelProvider || effectiveModelProvider,
           );
         }
+        if (unconfirmedAbort) {
+          reasonDetail += ` | Background runtime may still be active (${abortResult?.detail || 'abort unconfirmed'}); auto-failover skipped to avoid worktree conflict.`;
+        } else if (timedOutKind && abortResult?.confirmedStopped && abortResult.detail) {
+          reasonDetail += ` (${abortResult.detail})`;
+        }
         if (isRateLimitOrQuotaError(reasonDetail)) {
           host.recordProviderFailure(swarmId, latestMember.provider || 'dsh', reasonDetail);
         }
         const isUnusableFirstSession =
           !hadSessionAtStart &&
           latestMember.turns <= 1 &&
-          ((!sawStepThisTurn && !sawToolCallThisTurn) ||
+          ((!timedOutKind && !sawStepThisTurn && !sawToolCallThisTurn) ||
             /permission\s+denied\s+in\s+headless\s+mode/i.test(reasonDetail));
         if (
           latestMember.sessionId &&
           (INVALID_SESSION_ERROR_RE.test(reasonDetail) || isUnusableFirstSession)
         ) {
           latestMember.sessionId = undefined;
+          latestMember.sessionUsageBaseline = undefined;
         }
-        if (host.tryFailoverWorker(swarmId, latestMember, reasonDetail, turnPrompt)) {
+        if (!unconfirmedAbort && host.tryFailoverWorker(swarmId, latestMember, reasonDetail, turnPrompt)) {
             return;
         }
         latestMember.status = 'failed';
