@@ -18,10 +18,16 @@ export {
   checkDshProfileCredentialReadiness,
   checkDshProfileProviderPlugin,
   detectAgyModels,
+  detectAiderModels,
   detectClaudeModels,
   detectCodexModels,
   detectCustomLocalModels,
   detectGeminiModels,
+  detectGooseModels,
+  detectHermesModels,
+  detectOpenCodeModels,
+  detectPiModels,
+  detectQwenModels,
   formatDshQualifiedModel,
   getDshAccountSignInHint,
   getDshCredentialsPermissionsHint,
@@ -36,6 +42,7 @@ export {
   parseClaudeHelpModelAliases,
   parseDshQualifiedModel,
   parseModelsFromCliOutput,
+  parsePiListModelsOutput,
   type DshCredentialReadinessOptions,
   type DshCredentialReadinessResult,
   type DshModelCatalogReadiness,
@@ -60,6 +67,12 @@ export { claudeAdapter } from './claude.js';
 export { codexAdapter } from './codex.js';
 export { geminiAdapter } from './gemini.js';
 export { agyAdapter } from './agy.js';
+export { piAdapter } from './pi.js';
+export { hermesAdapter } from './hermes.js';
+export { opencodeAdapter } from './opencode.js';
+export { qwenAdapter } from './qwen.js';
+export { gooseAdapter } from './goose.js';
+export { aiderAdapter } from './aider.js';
 export { createCustomAdapter } from './custom.js';
 export {
   BUILTIN_ADAPTERS,

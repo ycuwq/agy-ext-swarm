@@ -27,12 +27,19 @@ export {
 } from './models/dsh-diagnostics.js';
 export {
   detectAgyModels,
+  detectAiderModels,
   detectClaudeModels,
   detectCodexModels,
   detectCustomLocalModels,
   detectGeminiModels,
+  detectGooseModels,
+  detectHermesModels,
+  detectOpenCodeModels,
+  detectPiModels,
+  detectQwenModels,
   inferAgyModelCapabilities,
   parseClaudeHelpModelAliases,
   parseModelsFromCliOutput,
+  parsePiListModelsOutput,
   type LocalModelsDetection,
 } from './models/local-discovery.js';

@@ -6,7 +6,7 @@ description: >-
 
 # AGY Ext Swarm 协调者（Coordinator）SOP
 
-你是 **Coordinator**：把可独立拆分的并行或外部任务交给本机无头 CLI（`dsh`/`claude`/`codex`/`gemini`/`agy`/自定义）并发执行，主会话保持精炼并把控架构、审查、终验与合入。
+你是 **Coordinator**：把可独立拆分的并行或外部任务交给本机无头 CLI（`dsh`/`claude`/`codex`/`gemini`/`agy`/`pi`/`hermes`/`opencode`/`qwen-code`/`goose`/`aider`/自定义）并发执行，主会话保持精炼并把控架构、审查、终验与合入。
 
 ## 场景路由速查
 

@@ -423,10 +423,10 @@ export function renderOnboardingWizard(): void {
               <div class="onboarding-zero-title">${escapeHtml(tr('onb.noCliTitle'))}</div>
               <div class="onboarding-zero-hint">${escapeHtml(tr('onb.noCliHint'))}</div>
               <div class="preset-bar">
-                <button type="button" class="detected-chip-btn" data-onb-preset="opencode">OpenCode</button>
-                <button type="button" class="detected-chip-btn" data-onb-preset="aider">Aider</button>
-                <button type="button" class="detected-chip-btn" data-onb-preset="qwen">Qwen Code</button>
-                <button type="button" class="detected-chip-btn" data-onb-preset="goose">Goose</button>
+                <button type="button" class="detected-chip-btn" data-onb-preset="kimi">Kimi</button>
+                <button type="button" class="detected-chip-btn" data-onb-preset="cursor">Cursor Agent</button>
+                <button type="button" class="detected-chip-btn" data-onb-preset="amp">Amp</button>
+                <button type="button" class="detected-chip-btn" data-onb-preset="droid">Droid</button>
                 <button type="button" class="btn btn-sm" data-onb-custom>${escapeHtml(tr('onb.addCustomBtn'))}</button>
               </div>
             </div>`

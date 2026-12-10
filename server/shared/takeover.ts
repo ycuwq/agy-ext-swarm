@@ -35,6 +35,30 @@ export function buildTakeoverCommand(member: MemberState): string {
     const cmd = sid ? `agy --conversation ${quoteShellArg(sid)}` : 'agy';
     return `${cwdPart} && ${cmd}`;
   }
+  if (provider === 'pi') {
+    const cmd = sid ? `pi --session ${quoteShellArg(sid)}` : 'pi';
+    return `${cwdPart} && ${cmd}`;
+  }
+  if (provider === 'hermes') {
+    const cmd = sid ? `hermes --resume ${quoteShellArg(sid)}` : 'hermes';
+    return `${cwdPart} && ${cmd}`;
+  }
+  if (provider === 'opencode') {
+    const cmd = sid ? `opencode --session ${quoteShellArg(sid)}` : 'opencode';
+    return `${cwdPart} && ${cmd}`;
+  }
+  if (provider === 'qwen-code') {
+    const cmd = sid ? `qwen --resume ${quoteShellArg(sid)}` : 'qwen';
+    return `${cwdPart} && ${cmd}`;
+  }
+  if (provider === 'goose') {
+    const cmd = sid ? `goose session --resume --name ${quoteShellArg(sid)}` : 'goose session';
+    return `${cwdPart} && ${cmd}`;
+  }
+  if (provider === 'aider') {
+    const cmd = sid ? 'aider --restore-chat-history' : 'aider';
+    return `${cwdPart} && ${cmd}`;
+  }
   const customBin = member.customConfig?.command?.trim() || provider;
   return `${cwdPart} && ${quoteShellArg(customBin)}`;
 }

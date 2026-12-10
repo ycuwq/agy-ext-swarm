@@ -109,7 +109,7 @@ export function registerModelTools(ctx: ToolContext): void {
           .string()
           .optional()
           .describe(
-            'Default CLI provider ID ("dsh", "claude", "codex", "gemini", "agy", or custom ID). Auto-detected if omitted.',
+            'Default CLI provider ID ("dsh", "claude", "codex", "gemini", "agy", "pi", "hermes", "opencode", "qwen-code", "goose", "aider", or custom ID). Auto-detected if omitted.',
           ),
         active_providers: z
           .array(z.string().min(1))
@@ -170,7 +170,7 @@ export function registerModelTools(ctx: ToolContext): void {
     {
       title: 'List CLI Providers',
       description:
-        'List built-in (dsh, claude, codex, gemini, agy) and custom CLI providers with enabled status, binary availability, configured models, active multi-CLI pool, routing policy, and effective defaultProvider.',
+        'List built-in (dsh, claude, codex, gemini, agy, pi, hermes, opencode, qwen-code, goose, aider) and custom CLI providers with enabled status, binary availability, configured models, active multi-CLI pool, routing policy, and effective defaultProvider.',
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         repo_root: z
@@ -244,6 +244,7 @@ export function registerModelTools(ctx: ToolContext): void {
           probeDesc?.available &&
           (res.provider === 'agy' ||
             res.provider === 'opencode' ||
+            res.provider === 'pi' ||
             Boolean(probeDesc.listModelsArgs?.length))
         ) {
           const disc = await discoverProviderModels(
@@ -267,7 +268,7 @@ export function registerModelTools(ctx: ToolContext): void {
     {
       title: 'Add Swarm Worker(s)',
       description:
-        'Spawn one headless CLI worker (or a sharded pool <name>-1..<name>-k via tasks) using dsh, claude, codex, gemini, agy, or custom_command with git worktree isolation and allowed_files whitelist.',
+        'Spawn one headless CLI worker (or a sharded pool <name>-1..<name>-k via tasks) using dsh, claude, codex, gemini, agy, pi, hermes, opencode, qwen-code, goose, aider, or custom_command with git worktree isolation and allowed_files whitelist.',
       annotations: WRITE_EXTERNAL_ANNOTATIONS,
       inputSchema: {
         swarm_id: z.string().optional().describe('Target swarm ID (defaults to latest swarm).'),
@@ -284,7 +285,7 @@ export function registerModelTools(ctx: ToolContext): void {
           .string()
           .optional()
           .describe(
-            'Single CLI provider ID: "dsh", "claude", "codex", "gemini", "agy", "custom", or a custom ID from providers.json.',
+            'Single CLI provider ID: "dsh", "claude", "codex", "gemini", "agy", "pi", "hermes", "opencode", "qwen-code", "goose", "aider", "custom", or a custom ID from providers.json.',
           ),
         providers: z
           .array(z.string().min(1))
@@ -309,7 +310,7 @@ export function registerModelTools(ctx: ToolContext): void {
           .string()
           .optional()
           .describe(
-            'Optional thinking/reasoning effort level (e.g. "low", "medium", "high", "xhigh", "max", "ultra") for CLIs that support it (codex, claude, dsh, agy, custom).',
+            'Optional thinking/reasoning effort level (e.g. "low", "medium", "high", "xhigh", "max", "ultra") for CLIs that support it (codex, claude, dsh, agy, pi, hermes, opencode, aider, custom).',
           ),
         fast_mode: z
           .boolean()

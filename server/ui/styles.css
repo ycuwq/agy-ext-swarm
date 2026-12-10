@@ -447,6 +447,42 @@ select {
   border-color: color-mix(in srgb, var(--accent) 34%, transparent);
 }
 
+.provider-badge.prov-pi {
+  background: light-dark(rgba(13, 148, 136, 0.12), rgba(45, 212, 191, 0.16));
+  color: light-dark(#0f766e, #5eead4);
+  border-color: light-dark(rgba(13, 148, 136, 0.3), rgba(45, 212, 191, 0.34));
+}
+
+.provider-badge.prov-hermes {
+  background: light-dark(rgba(217, 70, 239, 0.11), rgba(232, 121, 249, 0.16));
+  color: light-dark(#a21caf, #f0abfc);
+  border-color: light-dark(rgba(217, 70, 239, 0.3), rgba(232, 121, 249, 0.34));
+}
+
+.provider-badge.prov-opencode {
+  background: light-dark(rgba(6, 182, 212, 0.12), rgba(34, 211, 238, 0.16));
+  color: light-dark(#0e7490, #67e8f9);
+  border-color: light-dark(rgba(6, 182, 212, 0.3), rgba(34, 211, 238, 0.34));
+}
+
+.provider-badge.prov-qwen {
+  background: light-dark(rgba(99, 102, 241, 0.12), rgba(129, 140, 248, 0.16));
+  color: light-dark(#4338ca, #a5b4fc);
+  border-color: light-dark(rgba(99, 102, 241, 0.3), rgba(129, 140, 248, 0.34));
+}
+
+.provider-badge.prov-goose {
+  background: light-dark(rgba(249, 115, 22, 0.12), rgba(251, 146, 60, 0.16));
+  color: light-dark(#c2410c, #fdba74);
+  border-color: light-dark(rgba(249, 115, 22, 0.3), rgba(251, 146, 60, 0.34));
+}
+
+.provider-badge.prov-aider {
+  background: light-dark(rgba(132, 204, 22, 0.14), rgba(163, 230, 53, 0.16));
+  color: light-dark(#4d7c0f, #bef264);
+  border-color: light-dark(rgba(132, 204, 22, 0.32), rgba(163, 230, 53, 0.34));
+}
+
 .provider-badge.prov-native {
   background: color-mix(in srgb, var(--accent-2) 14%, transparent);
   color: var(--accent-2);

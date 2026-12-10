@@ -1578,7 +1578,22 @@ export function bindSettingsEvents(): void {
       return;
     }
     const providers = (state.latestProviderConfig || state.latestSnapshot?.providerConfig)?.providers || [];
-    if (['agy', 'claude', 'codex', 'dsh', 'gemini'].includes(id) || providers.some((p) => p.id === id)) {
+    if (
+      [
+        'agy',
+        'aider',
+        'claude',
+        'codex',
+        'dsh',
+        'gemini',
+        'goose',
+        'hermes',
+        'opencode',
+        'pi',
+        'qwen-code',
+      ].includes(id) ||
+      providers.some((p) => p.id === id)
+    ) {
       showSettingsToast(tr('settings.providerIdExists', { id }), true);
       return;
     }

@@ -18,6 +18,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import YAML from 'yaml';
 import {
+  BUILTIN_ADAPTERS,
   BUILTIN_MODEL_PRICING,
   buildAugmentedEnv,
   buildDshSiblingCatalogOverlay,
@@ -35,10 +36,16 @@ import {
   convertRateForDisplay,
   createCustomAdapter,
   detectAgyModels,
+  detectAiderModels,
   detectClaudeModels,
   detectCodexModels,
   detectCustomLocalModels,
   detectGeminiModels,
+  detectGooseModels,
+  detectHermesModels,
+  detectOpenCodeModels,
+  detectPiModels,
+  detectQwenModels,
   discoverProviderModels,
   dshAdapter,
   enrichDshFailureReason,
@@ -68,8 +75,10 @@ import {
   parseLiteLlmPricingCatalog,
   parseModelsFromCliOutput,
   parseOpenRouterPricingCatalog,
+  parsePiListModelsOutput,
   pickRelevantCatalogPricing,
   pickRoutedTarget,
+  providerSupportsReasoningEffort,
   quoteWinCmdArg,
   resolveModelPricing,
   resolveProviderAdapter,
@@ -1968,6 +1977,7 @@ async function main() {
   testBuiltinAdapterParsers();
   testHostEnvIsolation();
   testModelDiscovery();
+  testNewBuiltinProviders();
   await testDshProfilePluginDetection();
   testMentionCodeSkipping();
   await testSnapshotWorktreeChanges();
@@ -8532,6 +8542,657 @@ async function testDshCredentialsAndAccountDiagnostics() {
     else process.env.DSH_HOME = prevDshHome;
     if (prevApiKey === undefined) delete process.env.DEEPSEEK_API_KEY;
     else process.env.DEEPSEEK_API_KEY = prevApiKey;
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+function testNewBuiltinProviders() {
+  const expectedBuiltins = [
+    'dsh',
+    'claude',
+    'codex',
+    'gemini',
+    'agy',
+    'pi',
+    'hermes',
+    'opencode',
+    'qwen-code',
+    'goose',
+    'aider',
+  ];
+  for (const id of expectedBuiltins) {
+    assert.ok(Object.hasOwn(BUILTIN_ADAPTERS, id), `BUILTIN_ADAPTERS should include ${id}`);
+    assert.equal(getBuiltinAdapter(id)?.kind, 'builtin');
+  }
+
+  // 1. Pi adapter: invocation & stream parsing
+  const pi = getBuiltinAdapter('pi');
+  const piRoInv = pi.buildInvocation({
+    prompt: 'Audit repo',
+    workerName: 'pi-ro',
+    cwd: '/tmp/wt',
+    model: 'google-ai-ultra/gemini-4-neon',
+    reasoningEffort: 'high',
+    permissionMode: 'read-only',
+    sessionId: 'sess-pi-1',
+    profile: 'headless',
+    swarmDir: '/tmp/swarm',
+    patchesDir: '/tmp/patches',
+    boardCli: 'ext-board',
+  });
+  assert.deepEqual(piRoInv.args, [
+    '--print',
+    '--mode',
+    'json',
+    '--model',
+    'google-ai-ultra/gemini-4-neon',
+    '--thinking',
+    'high',
+    '--session',
+    'sess-pi-1',
+    '--tools',
+    'read,grep,find,ls',
+  ]);
+  assert.equal(piRoInv.stdinText, 'Audit repo');
+
+  const piSuffixInv = pi.buildInvocation({
+    prompt: 'Write code',
+    workerName: 'pi-w',
+    cwd: '/tmp/wt',
+    model: 'google-ai-ultra/gemini-4-neon:medium',
+    reasoningEffort: 'high',
+    permissionMode: 'workspace-write',
+    profile: 'headless',
+    swarmDir: '/tmp/swarm',
+    patchesDir: '/tmp/patches',
+    boardCli: 'ext-board',
+  });
+  assert.equal(piSuffixInv.args.includes('--thinking'), false);
+  assert.equal(piSuffixInv.args.includes('--tools'), false);
+
+  assert.deepEqual(pi.parseStdoutLine(JSON.stringify({ type: 'session', id: 'pi-s1' })), [
+    { type: 'session', sessionId: 'pi-s1' },
+  ]);
+  assert.deepEqual(pi.parseStdoutLine(JSON.stringify({ type: 'agent_start' })), [{ type: 'turn_start' }]);
+  assert.deepEqual(pi.parseStdoutLine(JSON.stringify({ type: 'turn_start' })), [{ type: 'step_start' }]);
+  assert.deepEqual(
+    pi.parseStdoutLine(
+      JSON.stringify({ type: 'tool_execution_start', toolName: 'bash', args: { command: 'pnpm test' } }),
+    ),
+    [{ type: 'tool_call', summary: 'bash: pnpm test' }],
+  );
+  assert.deepEqual(
+    pi.parseStdoutLine(
+      JSON.stringify({
+        type: 'message_update',
+        assistantMessageEvent: { type: 'text_delta', delta: 'hello ' },
+      }),
+    ),
+    [{ type: 'text', text: 'hello ' }],
+  );
+  const piZeroCostEnd = pi.parseStdoutLine(
+    JSON.stringify({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        provider: 'google-ai-ultra',
+        model: 'gemini-4-neon',
+        thinkingLevel: 'high',
+        usage: { input: 100, cacheWrite: 20, cacheRead: 30, output: 50, totalTokens: 200, cost: { total: 0 } },
+        stopReason: 'stop',
+      },
+    }),
+  );
+  assert.deepEqual(piZeroCostEnd, [
+    { type: 'meta', model: 'google-ai-ultra/gemini-4-neon', reasoningEffort: 'high' },
+    { type: 'usage', inputTokens: 120, cacheReadTokens: 30, outputTokens: 50, totalTokens: 200 },
+  ]);
+  const piBilledEnd = pi.parseStdoutLine(
+    JSON.stringify({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        model: 'anthropic/claude-opus-4-6',
+        usage: { input: 10, cacheWrite: 0, cacheRead: 0, output: 5, totalTokens: 15, cost: { total: 0.012 } },
+        stopReason: 'stop',
+      },
+    }),
+  );
+  assert.deepEqual(piBilledEnd[1], {
+    type: 'usage',
+    inputTokens: 10,
+    cacheReadTokens: 0,
+    outputTokens: 5,
+    totalTokens: 15,
+    costUsd: 0.012,
+  });
+  assert.deepEqual(
+    pi.parseStdoutLine(
+      JSON.stringify({
+        type: 'agent_end',
+        messages: [{ role: 'assistant', content: [{ type: 'text', text: 'Done!' }], stopReason: 'stop' }],
+      }),
+    ),
+    [{ type: 'final', text: 'Done!', reasonKind: 'completed' }],
+  );
+
+  // 2. Hermes adapter: invocation & stream parsing
+  const hermes = getBuiltinAdapter('hermes');
+  const hermesWriteInv = hermes.buildInvocation({
+    prompt: 'Implement fix',
+    workerName: 'h-w',
+    cwd: '/tmp/wt',
+    model: 'gemini-4-neon',
+    reasoningEffort: 'xhigh',
+    permissionMode: 'workspace-write',
+    profile: 'headless',
+    swarmDir: '/tmp/swarm',
+    patchesDir: '/tmp/patches',
+    boardCli: 'ext-board',
+  });
+  assert.deepEqual(hermesWriteInv.args, [
+    'chat',
+    '--query-file',
+    '-',
+    '--oneshot',
+    '--format',
+    'stream-json',
+    '--in',
+    '/tmp/wt',
+    '-m',
+    'gemini-4-neon',
+    '--reasoning',
+    'xhigh',
+    '--yolo',
+    '--accept-hooks',
+  ]);
+  assert.equal(hermesWriteInv.stdinText, 'Implement fix');
+  const hermesRoInv = hermes.buildInvocation({
+    prompt: 'Read only',
+    workerName: 'h-ro',
+    cwd: '/tmp/wt',
+    model: 'default',
+    permissionMode: 'read-only',
+    profile: 'headless',
+    swarmDir: '/tmp/swarm',
+    patchesDir: '/tmp/patches',
+    boardCli: 'ext-board',
+  });
+  assert.deepEqual(hermesRoInv.args, [
+    'chat',
+    '--query-file',
+    '-',
+    '--oneshot',
+    '--format',
+    'stream-json',
+    '--in',
+    '/tmp/wt',
+  ]);
+  assert.equal(hermesRoInv.args.includes('--yolo'), false);
+  const hermesResumeInv = hermes.buildInvocation({
+    prompt: 'Follow up',
+    workerName: 'h-w',
+    cwd: '/tmp/wt',
+    model: 'gemini-4-neon',
+    reasoningEffort: 'xhigh',
+    permissionMode: 'workspace-write',
+    sessionId: 'hermes-s1',
+    profile: 'headless',
+    swarmDir: '/tmp/swarm',
+    patchesDir: '/tmp/patches',
+    boardCli: 'ext-board',
+  });
+  assert.deepEqual(hermesResumeInv.args, [
+    'chat',
+    '--query-file',
+    '-',
+    '--oneshot',
+    '--format',
+    'stream-json',
+    '--resume',
+    'hermes-s1',
+  ]);
+  assert.equal(hermesResumeInv.stdinText, 'Follow up');
+
+  assert.deepEqual(
+    hermes.parseStdoutLine(
+      JSON.stringify({ type: 'system', subtype: 'init', model: 'gemini-4-neon', session_id: 'hs-1' }),
+    ),
+    [
+      { type: 'session', sessionId: 'hs-1' },
+      { type: 'turn_start' },
+      { type: 'meta', model: 'gemini-4-neon' },
+    ],
+  );
+  assert.deepEqual(
+    hermes.parseStdoutLine(
+      JSON.stringify({ type: 'tool_use', name: 'read_file', input: { path: 'src/index.ts' } }),
+    ),
+    [{ type: 'step_start' }, { type: 'tool_call', summary: 'read_file: src/index.ts' }],
+  );
+  assert.deepEqual(
+    hermes.parseStdoutLine(
+      JSON.stringify({
+        type: 'result',
+        session_id: 'hs-1',
+        exit_code: 0,
+        text: 'All green',
+        tokens: { input: 200, output: 80, cache_read: 50, cache_write: 10, total: 340 },
+      }),
+    ),
+    [
+      { type: 'session', sessionId: 'hs-1' },
+      { type: 'usage', inputTokens: 210, cacheReadTokens: 50, outputTokens: 80, totalTokens: 340 },
+      { type: 'final', text: 'All green', reasonKind: 'completed' },
+    ],
+  );
+
+  // 3. OpenCode adapter: invocation & stream parsing
+  const opencode = getBuiltinAdapter('opencode');
+  const ocWriteInv = opencode.buildInvocation({
+    prompt: 'Add tests',
+    workerName: 'oc-w',
+    cwd: '/tmp/wt',
+    model: 'deepseek/deepseek-v4-pro',
+    reasoningEffort: 'high',
+    permissionMode: 'workspace-write',
+    sessionId: 'ses_123',
+    profile: 'headless',
+    swarmDir: '/tmp/swarm',
+    patchesDir: '/tmp/patches',
+    boardCli: 'ext-board',
+  });
+  assert.deepEqual(ocWriteInv.args, [
+    'run',
+    '--format',
+    'json',
+    '-m',
+    'deepseek/deepseek-v4-pro#high',
+    '--session',
+    'ses_123',
+    'Add tests',
+  ]);
+  assert.equal(ocWriteInv.env?.OPENCODE_PERMISSION, '{"*":"allow"}');
+  const ocRoInv = opencode.buildInvocation({
+    prompt: 'Review',
+    workerName: 'oc-ro',
+    cwd: '/tmp/wt',
+    model: 'default',
+    permissionMode: 'read-only',
+    profile: 'headless',
+    swarmDir: '/tmp/swarm',
+    patchesDir: '/tmp/patches',
+    boardCli: 'ext-board',
+  });
+  assert.ok(ocRoInv.args.includes('--agent') && ocRoInv.args.includes('plan'));
+  assert.equal(ocRoInv.env, undefined);
+
+  assert.deepEqual(
+    opencode.parseStdoutLine(
+      JSON.stringify({
+        type: 'tool_use',
+        sessionID: 'ses_123',
+        part: { tool: 'bash', state: { status: 'completed', input: { command: 'git status' } } },
+      }),
+    ),
+    [
+      { type: 'session', sessionId: 'ses_123' },
+      { type: 'tool_call', summary: 'bash: git status' },
+    ],
+  );
+  // step_finish with reason='tool-calls' must NOT emit final
+  const ocToolStepFinish = opencode.parseStdoutLine(
+    JSON.stringify({
+      type: 'step_finish',
+      sessionID: 'ses_123',
+      part: {
+        reason: 'tool-calls',
+        cost: 0.002,
+        tokens: { input: 500, output: 50, reasoning: 10, cache: { read: 100, write: 20 } },
+      },
+    }),
+  );
+  assert.equal(ocToolStepFinish.some((e) => e.type === 'final'), false);
+  assert.deepEqual(ocToolStepFinish[1], {
+    type: 'usage',
+    inputTokens: 520,
+    cacheReadTokens: 100,
+    outputTokens: 60,
+    totalTokens: 680,
+    costUsd: 0.002,
+  });
+  const ocStopFinish = opencode.parseStdoutLine(
+    JSON.stringify({
+      type: 'step_finish',
+      sessionID: 'ses_123',
+      part: { reason: 'stop', tokens: { input: 10, output: 5, cache: { read: 0, write: 0 } } },
+    }),
+  );
+  assert.ok(ocStopFinish.some((e) => e.type === 'final' && e.reasonKind === 'completed'));
+
+  // 4. Qwen Code, Goose, and Aider adapters
+  const qwen = getBuiltinAdapter('qwen-code');
+  const qwenRo = qwen.buildInvocation({
+    prompt: 'Inspect',
+    workerName: 'q-ro',
+    cwd: '/tmp/wt',
+    model: 'qwen3-coder-plus',
+    permissionMode: 'read-only',
+    sessionId: 'q-s1',
+    profile: 'headless',
+    swarmDir: '/tmp/swarm',
+    patchesDir: '/tmp/patches',
+    boardCli: 'ext-board',
+  });
+  assert.deepEqual(qwenRo.args, [
+    '-p',
+    '--output-format',
+    'stream-json',
+    '--model',
+    'qwen3-coder-plus',
+    '--resume',
+    'q-s1',
+    '--approval-mode',
+    'plan',
+  ]);
+  assert.deepEqual(
+    qwen.parseStdoutLine(
+      JSON.stringify({
+        type: 'result',
+        subtype: 'success',
+        session_id: 'q-s1',
+        result: 'Qwen ok',
+        usage: { input_tokens: 100, output_tokens: 40, cache_read_input_tokens: 20 },
+      }),
+    ),
+    [
+      { type: 'session', sessionId: 'q-s1' },
+      { type: 'usage', inputTokens: 100, cacheReadTokens: 20, outputTokens: 40, totalTokens: 160 },
+      { type: 'final', text: 'Qwen ok', reasonKind: 'completed' },
+    ],
+  );
+
+  const goose = getBuiltinAdapter('goose');
+  const gooseInv = goose.buildInvocation({
+    prompt: 'Fix bug',
+    workerName: 'g-w',
+    cwd: '/tmp/wt',
+    model: 'gpt-5.4',
+    permissionMode: 'workspace-write',
+    sessionId: 'g-sess',
+    profile: 'headless',
+    swarmDir: '/tmp/swarm',
+    patchesDir: '/tmp/patches',
+    boardCli: 'ext-board',
+  });
+  assert.deepEqual(gooseInv.args, [
+    'run',
+    '--output-format',
+    'stream-json',
+    '--model',
+    'gpt-5.4',
+    '--resume',
+    '--name',
+    'g-sess',
+    '--text',
+    'Fix bug',
+  ]);
+  assert.equal(gooseInv.env?.GOOSE_MODE, 'auto');
+  assert.deepEqual(
+    goose.parseStdoutLine(
+      JSON.stringify({
+        type: 'message',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'text', text: 'Checking' },
+            { type: 'toolRequest', toolCall: { value: { name: 'developer__shell', arguments: { command: 'ls' } } } },
+          ],
+        },
+      }),
+    ),
+    [
+      { type: 'step_start' },
+      { type: 'text', text: 'Checking' },
+      { type: 'tool_call', summary: 'developer__shell: ls' },
+    ],
+  );
+  assert.deepEqual(
+    goose.parseStdoutLine(JSON.stringify({ type: 'complete', total_tokens: 300 })),
+    [
+      { type: 'usage', inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, totalTokens: 300 },
+      { type: 'final', text: undefined, reasonKind: 'completed' },
+    ],
+  );
+
+  const aider = getBuiltinAdapter('aider');
+  const aiderInv = aider.buildInvocation({
+    prompt: 'Explain',
+    workerName: 'a-ro',
+    cwd: '/tmp/wt',
+    model: 'sonnet',
+    reasoningEffort: 'medium',
+    permissionMode: 'read-only',
+    sessionId: 'chat-history',
+    profile: 'headless',
+    swarmDir: '/tmp/swarm',
+    patchesDir: '/tmp/patches',
+    boardCli: 'ext-board',
+  });
+  assert.deepEqual(aiderInv.args, [
+    '--yes-always',
+    '--no-auto-commits',
+    '--no-pretty',
+    '--no-stream',
+    '--model',
+    'sonnet',
+    '--reasoning-effort',
+    'medium',
+    '--chat-mode',
+    'ask',
+    '--restore-chat-history',
+    '--message',
+    'Explain',
+  ]);
+  assert.deepEqual(aider.parseStdoutLine('Main Model: anthropic/claude-sonnet-4-6 (diff)'), [
+    { type: 'meta', model: 'anthropic/claude-sonnet-4-6' },
+  ]);
+  assert.deepEqual(
+    aider.parseStdoutLine('Tokens: 4.2k sent, 1.5k cache read, 850 received. Cost: $0.02 message, $0.05 session.'),
+    [
+      {
+        type: 'usage',
+        inputTokens: 4200,
+        cacheReadTokens: 1500,
+        outputTokens: 850,
+        totalTokens: 6550,
+        costUsd: 0.02,
+      },
+    ],
+  );
+  assert.deepEqual(aider.finalizeOutput('\x1b[32mApplied edit\x1b[0m\n', ''), {
+    finalText: 'Applied edit',
+    sessionId: 'chat-history',
+  });
+
+  // 5. Local model discovery for Pi, Hermes, OpenCode, Qwen, Goose, Aider + pi tabular CLI parser
+  assert.deepEqual(
+    parsePiListModelsOutput(
+      [
+        'provider         model                  context  max-out  thinking  images',
+        'google-ai-ultra  gemini-4-neon          1.0M     65.5K    yes       yes',
+        'anthropic        claude-opus-4-6        200K     32K      yes       yes',
+      ].join('\n'),
+    ),
+    ['google-ai-ultra/gemini-4-neon', 'anthropic/claude-opus-4-6'],
+  );
+
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agy-ext-swarm-new-prov-')));
+  const prevEnv = {
+    PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
+    HERMES_HOME: process.env.HERMES_HOME,
+    OPENCODE_CONFIG: process.env.OPENCODE_CONFIG,
+    QWEN_CONFIG_DIR: process.env.QWEN_CONFIG_DIR,
+    GOOSE_CONFIG_DIR: process.env.GOOSE_CONFIG_DIR,
+    AIDER_CONFIG: process.env.AIDER_CONFIG,
+  };
+  try {
+    const piDir = join(root, 'pi-agent');
+    mkdirSync(piDir, { recursive: true });
+    writeFileSync(
+      join(piDir, 'settings.json'),
+      JSON.stringify({
+        defaultProvider: 'google-ai-ultra',
+        defaultModel: 'gemini-4-neon',
+        defaultThinkingLevel: 'high',
+      }),
+      'utf8',
+    );
+    writeFileSync(
+      join(piDir, 'models-store.json'),
+      JSON.stringify({
+        'google-ai-ultra': {
+          models: [
+            {
+              id: 'gemini-4-neon',
+              provider: 'google-ai-ultra',
+              thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high' },
+            },
+          ],
+        },
+      }),
+      'utf8',
+    );
+    process.env.PI_CODING_AGENT_DIR = piDir;
+    const piModels = detectPiModels();
+    assert.equal(piModels.defaultModel, 'google-ai-ultra/gemini-4-neon');
+    assert.equal(piModels.defaultReasoningEffort, 'high');
+    assert.deepEqual(piModels.modelCapabilities?.['google-ai-ultra/gemini-4-neon']?.reasoningEfforts, [
+      'minimal',
+      'low',
+      'medium',
+      'high',
+    ]);
+
+    const hermesHome = join(root, 'hermes-home');
+    mkdirSync(join(hermesHome, 'cache'), { recursive: true });
+    writeFileSync(
+      join(hermesHome, 'config.yaml'),
+      [
+        'model:',
+        '  default: gemini-4-neon',
+        '  provider: google-ai-ultra',
+        '  api_key: super-secret-key',
+        'agent:',
+        '  reasoning_effort: medium',
+        'providers:',
+        '  custom_ep:',
+        '    model: custom/my-model',
+        '    key_cmd: echo secret-cmd',
+      ].join('\n'),
+      'utf8',
+    );
+    writeFileSync(
+      join(hermesHome, 'cache', 'model_catalog.json'),
+      JSON.stringify({ providers: { openrouter: { models: [{ id: 'anthropic/claude-opus-5.5' }] } } }),
+      'utf8',
+    );
+    writeFileSync(
+      join(hermesHome, 'cache', 'reasoning_caps.json'),
+      JSON.stringify({
+        'https://openrouter.ai/api/v1/models': {
+          caps: {
+            'anthropic/claude-opus-5.5': { supported_efforts: ['low', 'high', 'max'] },
+          },
+        },
+      }),
+      'utf8',
+    );
+    process.env.HERMES_HOME = hermesHome;
+    const hermesModels = detectHermesModels();
+    assert.equal(hermesModels.defaultModel, 'gemini-4-neon');
+    assert.equal(hermesModels.defaultReasoningEffort, 'medium');
+    assert.ok(hermesModels.models.includes('custom/my-model'));
+    assert.ok(hermesModels.models.includes('anthropic/claude-opus-5.5'));
+    assert.equal(hermesModels.models.includes('super-secret-key'), false);
+    assert.equal(hermesModels.models.includes('echo secret-cmd'), false);
+    assert.deepEqual(hermesModels.modelCapabilities?.['anthropic/claude-opus-5.5']?.reasoningEfforts, [
+      'low',
+      'high',
+      'max',
+    ]);
+
+    const ocCfg = join(root, 'opencode.json');
+    writeFileSync(
+      ocCfg,
+      JSON.stringify({ model: 'deepseek/deepseek-v4-pro', provider: { mimo: { models: { 'mimo-v2.6-pro': {} } } } }),
+      'utf8',
+    );
+    process.env.OPENCODE_CONFIG = ocCfg;
+    const ocModels = detectOpenCodeModels();
+    assert.equal(ocModels.defaultModel, 'deepseek/deepseek-v4-pro');
+    assert.deepEqual(ocModels.models, ['deepseek/deepseek-v4-pro', 'mimo/mimo-v2.6-pro']);
+
+    const qwenDir = join(root, 'qwen');
+    mkdirSync(qwenDir, { recursive: true });
+    writeFileSync(
+      join(qwenDir, 'settings.json'),
+      JSON.stringify({ model: 'qwen3-coder-plus', availableModels: ['qwen3-max'] }),
+      'utf8',
+    );
+    process.env.QWEN_CONFIG_DIR = qwenDir;
+    const qwenModels = detectQwenModels();
+    assert.equal(qwenModels.defaultModel, 'qwen3-coder-plus');
+    assert.deepEqual(qwenModels.models, ['qwen3-coder-plus', 'qwen3-max']);
+
+    const gooseDir = join(root, 'goose');
+    mkdirSync(gooseDir, { recursive: true });
+    writeFileSync(
+      join(gooseDir, 'config.yaml'),
+      'GOOSE_MODEL: gpt-5.4\nGOOSE_LEAD_MODEL: claude-sonnet-4-6\n',
+      'utf8',
+    );
+    process.env.GOOSE_CONFIG_DIR = gooseDir;
+    const gooseModels = detectGooseModels();
+    assert.equal(gooseModels.defaultModel, 'gpt-5.4');
+    assert.deepEqual(gooseModels.models, ['gpt-5.4', 'claude-sonnet-4-6']);
+
+    const aiderCfg = join(root, '.aider.conf.yml');
+    writeFileSync(aiderCfg, 'model: sonnet\nweak-model: haiku\nreasoning-effort: high\n', 'utf8');
+    process.env.AIDER_CONFIG = aiderCfg;
+    const aiderModels = detectAiderModels();
+    assert.equal(aiderModels.defaultModel, 'sonnet');
+    assert.equal(aiderModels.defaultReasoningEffort, 'high');
+    assert.deepEqual(aiderModels.models, ['sonnet', 'haiku']);
+
+    // Snapshot & capabilities checks
+    const snapDataDir = join(root, 'snap-data');
+    mkdirSync(snapDataDir, { recursive: true });
+    const snap = getProviderConfigSnapshot(snapDataDir, undefined, undefined, true);
+    for (const id of expectedBuiltins) {
+      const desc = snap.providers.find((p) => p.id === id);
+      assert.ok(desc && desc.kind === 'builtin', `Snapshot should contain builtin ${id}`);
+    }
+    assert.equal(providerSupportsReasoningEffort('pi'), true);
+    assert.equal(providerSupportsReasoningEffort('hermes'), true);
+    assert.equal(providerSupportsReasoningEffort('opencode'), true);
+    assert.equal(providerSupportsReasoningEffort('aider'), true);
+    assert.equal(providerSupportsReasoningEffort('qwen-code'), false);
+    assert.equal(providerSupportsReasoningEffort('goose'), false);
+
+    // Takeover commands
+    assert.equal(buildTakeoverCommand({ cwd: '/tmp/wt', provider: 'pi', sessionId: 's1' }), 'cd /tmp/wt && pi --session s1');
+    assert.equal(buildTakeoverCommand({ cwd: '/tmp/wt', provider: 'hermes', sessionId: 's2' }), 'cd /tmp/wt && hermes --resume s2');
+    assert.equal(buildTakeoverCommand({ cwd: '/tmp/wt', provider: 'opencode', sessionId: 's3' }), 'cd /tmp/wt && opencode --session s3');
+    assert.equal(buildTakeoverCommand({ cwd: '/tmp/wt', provider: 'qwen-code', sessionId: 's4' }), 'cd /tmp/wt && qwen --resume s4');
+    assert.equal(buildTakeoverCommand({ cwd: '/tmp/wt', provider: 'goose', sessionId: 's5' }), 'cd /tmp/wt && goose session --resume --name s5');
+    assert.equal(buildTakeoverCommand({ cwd: '/tmp/wt', provider: 'aider', sessionId: 'chat-history' }), 'cd /tmp/wt && aider --restore-chat-history');
+    assert.equal(buildTakeoverCommand({ cwd: '/tmp/wt', provider: 'aider' }), 'cd /tmp/wt && aider');
+  } finally {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }

@@ -1,12 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
+import YAML from 'yaml';
 import {
   normalizeAgyModelSlug,
   parseEffortFromModelName,
   sanitizeReasoningEffort,
 } from '../../shared/model-options.js';
-import { dedupeStrings } from '../providers/shared.js';
+import { dedupeStrings, isPlainRecord } from '../providers/shared.js';
 import type { ModelCapabilities } from '../types.js';
 
 export { dedupeStrings as dedupeModelIds };
@@ -25,6 +26,16 @@ export function safeReadJson(filePath: string): Record<string, unknown> | unknow
   try {
     const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
     return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown> | unknown[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function safeReadYaml(filePath: string): Record<string, unknown> | null {
+  if (!existsSync(filePath)) return null;
+  try {
+    const parsed = YAML.parse(readFileSync(filePath, 'utf8')) as unknown;
+    return isPlainRecord(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -447,13 +458,247 @@ export function detectAgyModels(): LocalModelsDetection {
   };
 }
 
-export function detectCustomLocalModels(providerId: string, command?: string): LocalModelsDetection {
-  const normId = providerId.trim().toLowerCase();
-  const cmdBase = command ? basename(command.trim()).replace(/\.(exe|cmd|bat)$/i, '').toLowerCase() : '';
-  if (normId !== 'opencode' && cmdBase !== 'opencode') {
-    return { models: [] };
+const PI_THINKING_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+
+export function detectPiModels(): LocalModelsDetection {
+  const baseDir = process.env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), '.pi', 'agent');
+  const collected: string[] = [];
+  const sources: string[] = [];
+  const modelCapabilities: Record<string, ModelCapabilities> = {};
+  let defaultModel: string | undefined;
+  let defaultReasoningEffort: string | undefined;
+
+  const settingsJson = safeReadJson(join(baseDir, 'settings.json'));
+  if (settingsJson && !Array.isArray(settingsJson)) {
+    let hitSettings = false;
+    const defProv =
+      typeof settingsJson.defaultProvider === 'string' ? settingsJson.defaultProvider.trim() : '';
+    const rawDefModel =
+      typeof settingsJson.defaultModel === 'string' ? settingsJson.defaultModel.trim() : '';
+    if (rawDefModel) {
+      defaultModel =
+        defProv && !rawDefModel.includes('/') ? `${defProv}/${rawDefModel}` : rawDefModel;
+      collected.push(defaultModel);
+      hitSettings = true;
+    }
+    const parsedEffort = sanitizeReasoningEffort(
+      settingsJson.defaultThinkingLevel ?? settingsJson.thinkingLevel,
+    );
+    if (parsedEffort) {
+      defaultReasoningEffort = parsedEffort;
+      hitSettings = true;
+    }
+    if (hitSettings) sources.push('~/.pi/agent/settings.json');
   }
 
+  const storeJson = safeReadJson(join(baseDir, 'models-store.json'));
+  if (storeJson && !Array.isArray(storeJson)) {
+    let hitStore = false;
+    for (const [provKey, provCfg] of Object.entries(storeJson)) {
+      if (!isPlainRecord(provCfg) || !Array.isArray(provCfg.models)) continue;
+      for (const item of provCfg.models) {
+        if (!isPlainRecord(item)) continue;
+        const rawId = typeof item.id === 'string' ? item.id.trim() : '';
+        if (!rawId) continue;
+        const prov =
+          typeof item.provider === 'string' && item.provider.trim()
+            ? item.provider.trim()
+            : provKey.trim();
+        const qualified = prov && !rawId.includes('/') ? `${prov}/${rawId}` : rawId;
+        collected.push(qualified);
+        hitStore = true;
+
+        if (isPlainRecord(item.thinkingLevelMap)) {
+          const map = item.thinkingLevelMap;
+          const efforts = PI_THINKING_ORDER.filter(
+            (lvl) => map[lvl] !== null && map[lvl] !== undefined,
+          );
+          if (efforts.length > 0) {
+            modelCapabilities[qualified] = { reasoningEfforts: [...efforts] };
+          }
+        }
+      }
+    }
+    if (hitStore) sources.push('~/.pi/agent/models-store.json');
+  }
+
+  return {
+    models: dedupeStrings(collected),
+    ...(defaultModel ? { defaultModel } : {}),
+    ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
+    ...(Object.keys(modelCapabilities).length > 0 ? { modelCapabilities } : {}),
+    ...(sources.length > 0 ? { source: sources.join(' + ') } : {}),
+  };
+}
+
+export function detectHermesModels(): LocalModelsDetection {
+  const baseDir = process.env.HERMES_HOME?.trim() || join(homedir(), '.hermes');
+  const collected: string[] = [];
+  const sources: string[] = [];
+  const modelCapabilities: Record<string, ModelCapabilities> = {};
+  let defaultModel: string | undefined;
+  let defaultReasoningEffort: string | undefined;
+  let configuredProvider: string | undefined;
+
+  const cfg = safeReadYaml(join(baseDir, 'config.yaml'));
+  if (cfg) {
+    let hitCfg = false;
+    if (typeof cfg.model === 'string' && cfg.model.trim()) {
+      defaultModel = cfg.model.trim();
+      collected.push(defaultModel);
+      hitCfg = true;
+    } else if (isPlainRecord(cfg.model)) {
+      const m =
+        typeof cfg.model.default === 'string'
+          ? cfg.model.default
+          : typeof cfg.model.model === 'string'
+            ? cfg.model.model
+            : '';
+      if (m.trim()) {
+        defaultModel = m.trim();
+        collected.push(defaultModel);
+        hitCfg = true;
+      }
+      if (typeof cfg.model.provider === 'string' && cfg.model.provider.trim()) {
+        configuredProvider = cfg.model.provider.trim();
+      }
+    }
+    const agentRec = isPlainRecord(cfg.agent) ? cfg.agent : undefined;
+    const modelRec = isPlainRecord(cfg.model) ? cfg.model : undefined;
+    const rawEffort = agentRec?.reasoning_effort ?? modelRec?.reasoning_effort ?? cfg.reasoning_effort;
+    const parsedEffort = sanitizeReasoningEffort(rawEffort);
+    if (parsedEffort) {
+      defaultReasoningEffort = parsedEffort;
+      hitCfg = true;
+    }
+
+    const fbSingle = cfg.fallback_model;
+    if (typeof fbSingle === 'string' && fbSingle.trim()) {
+      collected.push(fbSingle.trim());
+      hitCfg = true;
+    } else if (isPlainRecord(fbSingle)) {
+      const fm =
+        typeof fbSingle.model === 'string'
+          ? fbSingle.model
+          : typeof fbSingle.default === 'string'
+            ? fbSingle.default
+            : '';
+      if (fm.trim()) {
+        collected.push(fm.trim());
+        hitCfg = true;
+      }
+    }
+    if (Array.isArray(cfg.fallback_models)) {
+      for (const item of cfg.fallback_models) {
+        if (typeof item === 'string' && item.trim()) {
+          collected.push(item.trim());
+          hitCfg = true;
+        } else if (isPlainRecord(item)) {
+          const fm =
+            typeof item.model === 'string'
+              ? item.model
+              : typeof item.id === 'string'
+                ? item.id
+                : '';
+          if (fm.trim()) {
+            collected.push(fm.trim());
+            hitCfg = true;
+          }
+        }
+      }
+    }
+    if (isPlainRecord(cfg.providers)) {
+      for (const provEntry of Object.values(cfg.providers)) {
+        if (!isPlainRecord(provEntry)) continue;
+        const pm =
+          typeof provEntry.model === 'string'
+            ? provEntry.model
+            : typeof provEntry.default === 'string'
+              ? provEntry.default
+              : '';
+        if (pm.trim()) {
+          collected.push(pm.trim());
+          hitCfg = true;
+        }
+      }
+    }
+    if (hitCfg) sources.push('~/.hermes/config.yaml');
+  }
+
+  const catalogJson = safeReadJson(join(baseDir, 'cache', 'model_catalog.json'));
+  if (catalogJson && !Array.isArray(catalogJson) && isPlainRecord(catalogJson.providers)) {
+    const provs = catalogJson.providers;
+    const selectedEntries =
+      configuredProvider &&
+      configuredProvider !== 'auto' &&
+      isPlainRecord(provs[configuredProvider])
+        ? [provs[configuredProvider]]
+        : Object.values(provs);
+    let hitCatalog = false;
+    for (const entry of selectedEntries) {
+      if (!isPlainRecord(entry) || !Array.isArray(entry.models)) continue;
+      for (const item of entry.models) {
+        if (typeof item === 'string' && item.trim()) {
+          collected.push(item.trim());
+          hitCatalog = true;
+        } else if (isPlainRecord(item) && typeof item.id === 'string' && item.id.trim()) {
+          collected.push(item.id.trim());
+          hitCatalog = true;
+        }
+      }
+    }
+    if (hitCatalog) sources.push('~/.hermes/cache/model_catalog.json');
+  }
+
+  const models = dedupeStrings(collected);
+  const capsJson = safeReadJson(join(baseDir, 'cache', 'reasoning_caps.json'));
+  if (capsJson && !Array.isArray(capsJson) && models.length > 0) {
+    const modelByExact = new Map<string, string[]>();
+    const modelBySuffix = new Map<string, string[]>();
+    for (const m of models) {
+      const exactList = modelByExact.get(m) || [];
+      exactList.push(m);
+      modelByExact.set(m, exactList);
+      const slash = m.indexOf('/');
+      const suffix = slash >= 0 ? m.slice(slash + 1) : m;
+      const suffList = modelBySuffix.get(suffix) || [];
+      suffList.push(m);
+      modelBySuffix.set(suffix, suffList);
+    }
+
+    for (const endpointEntry of Object.values(capsJson)) {
+      if (!isPlainRecord(endpointEntry) || !isPlainRecord(endpointEntry.caps)) continue;
+      for (const [capModelId, capObj] of Object.entries(endpointEntry.caps)) {
+        if (!isPlainRecord(capObj) || !Array.isArray(capObj.supported_efforts)) continue;
+        const efforts = dedupeStrings(
+          capObj.supported_efforts
+            .map((e) => sanitizeReasoningEffort(e))
+            .filter((e): e is string => Boolean(e)),
+        );
+        if (efforts.length === 0) continue;
+        const slash = capModelId.indexOf('/');
+        const capSuffix = slash >= 0 ? capModelId.slice(slash + 1) : capModelId;
+        const matchedTargets = modelByExact.get(capModelId) || modelBySuffix.get(capSuffix);
+        if (!matchedTargets) continue;
+        for (const target of matchedTargets) {
+          if (!modelCapabilities[target]) {
+            modelCapabilities[target] = { reasoningEfforts: efforts };
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    models,
+    ...(defaultModel ? { defaultModel } : {}),
+    ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
+    ...(Object.keys(modelCapabilities).length > 0 ? { modelCapabilities } : {}),
+    ...(sources.length > 0 ? { source: sources.join(' + ') } : {}),
+  };
+}
+
+export function detectOpenCodeModels(): LocalModelsDetection {
   const cfgPath =
     process.env.OPENCODE_CONFIG?.trim() || join(homedir(), '.config', 'opencode', 'opencode.json');
   const oc = safeReadJson(cfgPath);
@@ -486,6 +731,169 @@ export function detectCustomLocalModels(providerId: string, command?: string): L
     ...(defaultModel ? { defaultModel } : {}),
     ...(models.length > 0 ? { source: '~/.config/opencode/opencode.json' } : {}),
   };
+}
+
+export function detectQwenModels(): LocalModelsDetection {
+  const baseDir = process.env.QWEN_CONFIG_DIR?.trim() || join(homedir(), '.qwen');
+  const collected: string[] = [];
+  const sources: string[] = [];
+  let defaultModel: string | undefined;
+
+  const settingsJson = safeReadJson(join(baseDir, 'settings.json'));
+  if (settingsJson && !Array.isArray(settingsJson)) {
+    let hitSettings = false;
+    if (typeof settingsJson.model === 'string' && settingsJson.model.trim()) {
+      defaultModel = settingsJson.model.trim();
+      collected.push(defaultModel);
+      hitSettings = true;
+    } else if (isPlainRecord(settingsJson.model)) {
+      const name = settingsJson.model.name;
+      if (typeof name === 'string' && name.trim()) {
+        defaultModel = name.trim();
+        collected.push(defaultModel);
+        hitSettings = true;
+      }
+    }
+    for (const listVal of [settingsJson.availableModels, settingsJson.models]) {
+      if (!Array.isArray(listVal)) continue;
+      for (const item of listVal) {
+        if (typeof item === 'string' && item.trim()) {
+          collected.push(item.trim());
+          hitSettings = true;
+        } else if (isPlainRecord(item)) {
+          const id =
+            typeof item.id === 'string'
+              ? item.id
+              : typeof item.name === 'string'
+                ? item.name
+                : '';
+          if (id.trim()) {
+            collected.push(id.trim());
+            hitSettings = true;
+          }
+        }
+      }
+    }
+    if (hitSettings) sources.push('~/.qwen/settings.json');
+  }
+
+  const envModel = process.env.QWEN_MODEL?.trim();
+  if (envModel) {
+    if (!defaultModel) defaultModel = envModel;
+    collected.push(envModel);
+    sources.push('QWEN_MODEL');
+  }
+
+  return {
+    models: dedupeStrings(collected),
+    ...(defaultModel ? { defaultModel } : {}),
+    ...(sources.length > 0 ? { source: sources.join(' + ') } : {}),
+  };
+}
+
+export function detectGooseModels(): LocalModelsDetection {
+  const baseDir = process.env.GOOSE_CONFIG_DIR?.trim() || join(homedir(), '.config', 'goose');
+  const collected: string[] = [];
+  const sources: string[] = [];
+  let defaultModel: string | undefined;
+
+  const cfg = safeReadYaml(join(baseDir, 'config.yaml'));
+  if (cfg) {
+    let hitCfg = false;
+    for (const key of ['GOOSE_MODEL', 'GOOSE_LEAD_MODEL', 'GOOSE_PLANNER_MODEL']) {
+      const val = cfg[key];
+      if (typeof val === 'string' && val.trim()) {
+        const clean = val.trim();
+        if (key === 'GOOSE_MODEL' && !defaultModel) {
+          defaultModel = clean;
+        }
+        collected.push(clean);
+        hitCfg = true;
+      }
+    }
+    if (hitCfg) sources.push('~/.config/goose/config.yaml');
+  }
+
+  const envModel = process.env.GOOSE_MODEL?.trim();
+  if (envModel) {
+    if (!defaultModel) defaultModel = envModel;
+    collected.push(envModel);
+    sources.push('GOOSE_MODEL');
+  }
+
+  return {
+    models: dedupeStrings(collected),
+    ...(defaultModel ? { defaultModel } : {}),
+    ...(sources.length > 0 ? { source: sources.join(' + ') } : {}),
+  };
+}
+
+export function detectAiderModels(): LocalModelsDetection {
+  const cfgPath = process.env.AIDER_CONFIG?.trim() || join(homedir(), '.aider.conf.yml');
+  const collected: string[] = [];
+  const sources: string[] = [];
+  let defaultModel: string | undefined;
+  let defaultReasoningEffort: string | undefined;
+
+  const cfg = safeReadYaml(cfgPath);
+  if (cfg) {
+    let hitCfg = false;
+    for (const key of ['model', 'editor-model', 'weak-model']) {
+      const val = cfg[key];
+      if (typeof val === 'string' && val.trim()) {
+        const clean = val.trim();
+        if (key === 'model' && !defaultModel) {
+          defaultModel = clean;
+        }
+        collected.push(clean);
+        hitCfg = true;
+      }
+    }
+    const parsedEffort = sanitizeReasoningEffort(cfg['reasoning-effort'] ?? cfg.reasoning_effort);
+    if (parsedEffort) {
+      defaultReasoningEffort = parsedEffort;
+      hitCfg = true;
+    }
+    if (hitCfg) sources.push('~/.aider.conf.yml');
+  }
+
+  const envModel = process.env.AIDER_MODEL?.trim();
+  if (envModel) {
+    if (!defaultModel) defaultModel = envModel;
+    collected.push(envModel);
+    sources.push('AIDER_MODEL');
+  }
+
+  return {
+    models: dedupeStrings(collected),
+    ...(defaultModel ? { defaultModel } : {}),
+    ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
+    ...(sources.length > 0 ? { source: sources.join(' + ') } : {}),
+  };
+}
+
+export function detectCustomLocalModels(providerId: string, command?: string): LocalModelsDetection {
+  const normId = providerId.trim().toLowerCase();
+  const cmdBase = command ? basename(command.trim()).replace(/\.(exe|cmd|bat)$/i, '').toLowerCase() : '';
+  if (normId === 'opencode' || cmdBase === 'opencode') {
+    return detectOpenCodeModels();
+  }
+  if (normId === 'pi' || cmdBase === 'pi') {
+    return detectPiModels();
+  }
+  if (normId === 'hermes' || cmdBase === 'hermes') {
+    return detectHermesModels();
+  }
+  if (normId === 'qwen-code' || normId === 'qwen' || cmdBase === 'qwen') {
+    return detectQwenModels();
+  }
+  if (normId === 'goose' || cmdBase === 'goose') {
+    return detectGooseModels();
+  }
+  if (normId === 'aider' || cmdBase === 'aider') {
+    return detectAiderModels();
+  }
+  return { models: [] };
 }
 
 function stripAnsi(raw: string): string {
@@ -557,6 +965,38 @@ export function parseModelsFromCliOutput(stdout: string): string[] {
     out.push(firstToken);
   }
   return dedupeStrings(out);
+}
+
+export function parsePiListModelsOutput(stdout: string): string[] {
+  const clean = stripAnsi(stdout).trim();
+  if (!clean) return [];
+
+  const tabular: string[] = [];
+  for (const rawLine of clean.split(/\r?\n/)) {
+    const line = (rawLine.split('\r').pop() || '').trim();
+    if (!line || /^(?:---|===)/.test(line)) continue;
+    const cols = line.split(/\s+/);
+    if (cols.length < 2) continue;
+    const prov = cols[0];
+    const model = cols[1];
+    if (prov.toLowerCase() === 'provider' && model.toLowerCase() === 'model') continue;
+    if (
+      /^(?:available|models?|usage|options|flags|commands|descriptions?|error|warn(?:ing)?|info|https?)$/i.test(prov) ||
+      prov.startsWith('/') ||
+      model.startsWith('/') ||
+      /[:.,]$/.test(prov) ||
+      /[:.,]$/.test(model) ||
+      !MODEL_ID_TOKEN_RE.test(prov) ||
+      !MODEL_ID_TOKEN_RE.test(model)
+    ) {
+      continue;
+    }
+    tabular.push(model.includes('/') ? model : `${prov}/${model}`);
+  }
+  if (tabular.length > 0) {
+    return dedupeStrings(tabular);
+  }
+  return parseModelsFromCliOutput(stdout);
 }
 
 export function parseClaudeHelpModelAliases(helpText: string): string[] {

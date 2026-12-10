@@ -17,10 +17,16 @@ import {
   checkDshProfileCredentialReadiness,
   checkDshProfileProviderPlugin,
   detectAgyModels,
+  detectAiderModels,
   detectClaudeModels,
   detectCodexModels,
   detectCustomLocalModels,
   detectGeminiModels,
+  detectGooseModels,
+  detectHermesModels,
+  detectOpenCodeModels,
+  detectPiModels,
+  detectQwenModels,
   formatDshQualifiedModel,
   getDshHome,
   inferAgyModelCapabilities,
@@ -30,6 +36,7 @@ import {
   parseClaudeHelpModelAliases,
   parseDshQualifiedModel,
   parseModelsFromCliOutput,
+  parsePiListModelsOutput,
   type LocalModelsDetection,
 } from '../models.js';
 import type {
@@ -235,7 +242,19 @@ export function resolveDefaultProvider(dataDir: string, repoRoot?: string): stri
     }
   }
 
-  const priority = ['dsh', 'claude', 'codex', 'gemini', 'agy'];
+  const priority = [
+    'dsh',
+    'claude',
+    'codex',
+    'gemini',
+    'agy',
+    'pi',
+    'hermes',
+    'opencode',
+    'qwen-code',
+    'goose',
+    'aider',
+  ];
   for (const id of priority) {
     const adapter = getBuiltinAdapter(id);
     const override = state.providers[id];
@@ -320,6 +339,12 @@ function detectBuiltinLocalModels(id: string): LocalModelsDetection {
   if (id === 'claude') return detectClaudeModels();
   if (id === 'gemini') return detectGeminiModels();
   if (id === 'agy') return detectAgyModels();
+  if (id === 'pi') return detectPiModels();
+  if (id === 'hermes') return detectHermesModels();
+  if (id === 'opencode') return detectOpenCodeModels();
+  if (id === 'qwen-code') return detectQwenModels();
+  if (id === 'goose') return detectGooseModels();
+  if (id === 'aider') return detectAiderModels();
   return { models: [] };
 }
 
@@ -630,7 +655,13 @@ export function getProviderConfigSnapshot(
               ? [defaultModel]
               : [];
       const supportsReasoningEffort =
-        base.id === 'codex' || base.id === 'claude' || base.id === 'agy';
+        base.id === 'codex' ||
+        base.id === 'claude' ||
+        base.id === 'agy' ||
+        base.id === 'pi' ||
+        base.id === 'hermes' ||
+        base.id === 'opencode' ||
+        base.id === 'aider';
       const supportsFastMode = base.id === 'codex' || base.id === 'claude';
       const modelCapabilities =
         base.id === 'agy'
@@ -640,13 +671,11 @@ export function getProviderConfigSnapshot(
             )
           : detected.modelCapabilities;
       const reasoningEffortOptions =
-        base.id === 'codex'
-          ? collectEffortOptions(modelCapabilities, DEFAULT_REASONING_EFFORTS_BY_PROVIDER.codex)
-          : base.id === 'claude'
-            ? [...DEFAULT_REASONING_EFFORTS_BY_PROVIDER.claude]
-            : base.id === 'agy'
-              ? collectEffortOptions(modelCapabilities, DEFAULT_REASONING_EFFORTS_BY_PROVIDER.agy)
-              : undefined;
+        base.id === 'codex' || base.id === 'agy' || base.id === 'pi' || base.id === 'hermes'
+          ? collectEffortOptions(modelCapabilities, DEFAULT_REASONING_EFFORTS_BY_PROVIDER[base.id])
+          : base.id === 'claude' || base.id === 'opencode' || base.id === 'aider'
+            ? [...DEFAULT_REASONING_EFFORTS_BY_PROVIDER[base.id]]
+            : undefined;
       const inferredLabelEffort =
         base.id === 'agy' ? parseEffortFromModelName(detectedDefaultModel) : undefined;
       const configuredDefaultReasoningEffort = supportsReasoningEffort
@@ -1064,12 +1093,17 @@ export async function discoverProviderModels(
         ? descriptor.listModelsArgs
         : id === 'opencode' || cmdBase === 'opencode' || id === 'agy' || cmdBase === 'agy'
           ? ['models']
-          : undefined;
+          : id === 'pi' || cmdBase === 'pi'
+            ? ['--list-models']
+            : undefined;
     if (listArgs && listArgs.length > 0) {
       try {
         const res = await runCliProbe(descriptor.resolvedPath, listArgs, env, 8000, 512 * 1024);
         const outText = res.stdout.trim() || res.stderr.trim();
-        cliModels = parseModelsFromCliOutput(outText);
+        cliModels =
+          id === 'pi' || cmdBase === 'pi'
+            ? parsePiListModelsOutput(outText)
+            : parseModelsFromCliOutput(outText);
         if (cliModels.length > 0) {
           cliSource = `CLI: ${descriptor.command} ${listArgs.join(' ')}`;
         }

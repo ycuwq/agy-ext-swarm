@@ -18,10 +18,16 @@ import {
   type TaskRoutingMap,
 } from '../types.js';
 import { agyAdapter } from './agy.js';
+import { aiderAdapter } from './aider.js';
 import { claudeAdapter } from './claude.js';
 import { codexAdapter } from './codex.js';
 import { dshAdapter } from './dsh.js';
 import { geminiAdapter } from './gemini.js';
+import { gooseAdapter } from './goose.js';
+import { hermesAdapter } from './hermes.js';
+import { opencodeAdapter } from './opencode.js';
+import { piAdapter } from './pi.js';
+import { qwenAdapter } from './qwen.js';
 import { dedupeStrings as dedupeIterableStrings, type CliProviderAdapter } from './shared.js';
 
 export const BUILTIN_ADAPTERS: Record<string, CliProviderAdapter> = {
@@ -30,6 +36,12 @@ export const BUILTIN_ADAPTERS: Record<string, CliProviderAdapter> = {
   codex: codexAdapter,
   gemini: geminiAdapter,
   agy: agyAdapter,
+  pi: piAdapter,
+  hermes: hermesAdapter,
+  opencode: opencodeAdapter,
+  'qwen-code': qwenAdapter,
+  goose: gooseAdapter,
+  aider: aiderAdapter,
 };
 
 export function getBuiltinAdapter(id: string): CliProviderAdapter | undefined {

@@ -7,6 +7,10 @@ export const DEFAULT_REASONING_EFFORTS_BY_PROVIDER: Record<string, readonly stri
   claude: ['low', 'medium', 'high', 'xhigh', 'max'],
   dsh: ['low', 'medium', 'high', 'xhigh'],
   agy: ['low', 'medium', 'high', 'xhigh', 'max'],
+  pi: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+  hermes: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+  opencode: ['low', 'medium', 'high', 'xhigh', 'max'],
+  aider: ['low', 'medium', 'high'],
 };
 
 const CUSTOM_DEFAULT_EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -61,7 +65,16 @@ export function providerSupportsReasoningEffort(
     return descriptor.supportsReasoningEffort;
   }
   const norm = providerId.trim().toLowerCase();
-  if (norm === 'codex' || norm === 'claude' || norm === 'dsh' || norm === 'agy') {
+  if (
+    norm === 'codex' ||
+    norm === 'claude' ||
+    norm === 'dsh' ||
+    norm === 'agy' ||
+    norm === 'pi' ||
+    norm === 'hermes' ||
+    norm === 'opencode' ||
+    norm === 'aider'
+  ) {
     return true;
   }
   if (descriptor?.kind === 'custom') {

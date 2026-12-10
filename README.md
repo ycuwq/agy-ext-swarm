@@ -9,7 +9,7 @@
 
 [Quick Start](#quick-start) · [Key Capabilities](#key-capabilities) · [CLI Providers](#supported-cli-providers) · [Configuration](#configuration) · [MCP Tools](#mcp-tools-44-total-18-model--26-app-only) · [Development](#development--packaging)
 
-An open-source Antigravity (AGY) plugin where Antigravity acts as the **Coordinator** (architect, task splitter, diff reviewer, and merger) to orchestrate external headless coding CLI workers across **`dsh` (DeepSeek Harness)**, **Claude Code (`claude`)**, **OpenAI Codex (`codex`)**, **Gemini CLI (`gemini`)**, **Antigravity CLI (`agy`)**, or **any custom CLI command** in isolated `git worktree` branches over a shared message board.
+An open-source Antigravity (AGY) plugin where Antigravity acts as the **Coordinator** (architect, task splitter, diff reviewer, and merger) to orchestrate external headless coding CLI workers across **`dsh` (DeepSeek Harness)**, **Claude Code (`claude`)**, **OpenAI Codex (`codex`)**, **Gemini CLI (`gemini`)**, **Antigravity CLI (`agy`)**, **Pi Coding Agent (`pi`)**, **Hermes Agent (`hermes`)**, **OpenCode (`opencode`)**, **Qwen Code (`qwen-code`)**, **Goose (`goose`)**, **Aider (`aider`)**, or **any custom CLI command** in isolated `git worktree` branches over a shared message board.
 
 ![AGY Ext Swarm Side-Pane Preview](./assets/preview.svg)
 
@@ -68,13 +68,13 @@ agy plugin install https://github.com/ycuwq/agy-ext-swarm
 2. Open the board (or ask Antigravity to check `ext_swarm_providers`): the **Onboarding Wizard** automatically scans installed CLIs, discovers models, and lets you configure defaults and optional Writer/Reader pools in one step.
 3. Ask Antigravity to parallelize multi-module coding, batch refactors, codebase recon, or cross-review—Antigravity dispatches worktree workers, verifies diffs, and lets you merge or open a GitHub PR cleanly.
 
-**Requirements**: `Node.js >= 20`, `git` (`>= 2.38` recommended for `git merge-tree --write-tree`), and at least one CLI provider (`dsh`, `claude`, `codex`, `gemini`, `agy`, or custom).
+**Requirements**: `Node.js >= 20`, `git` (`>= 2.38` recommended for `git merge-tree --write-tree`), and at least one CLI provider (`dsh`, `claude`, `codex`, `gemini`, `agy`, `pi`, `hermes`, `opencode`, `qwen-code`, `goose`, `aider`, or custom).
 
 ## Key Capabilities
 
 ### 1. Multi-CLI Orchestration & Routing
 - **Zero-Setup Auto-Delegation (`rules/AGENTS.md`)**: Automatically splits multi-module development, batch sharding, read-only recon, and cross-review across available CLIs under `balanced`, `prefer-external`, or `manual-only` policies—and stays silent for small single-file edits.
-- **Auto-Discovery, Scene Routing & Presets**: Probes local caches and CLI catalogs (`agy models` fallback included), routes by `task_type` across Writer/Reader pools, skips rate-limited CLIs on temporary cooldown, and offers one-click presets for **OpenCode**, **Aider**, **Qwen Code**, and **Goose**.
+- **Auto-Discovery, Scene Routing & Presets**: Probes local caches and CLI catalogs (`agy models`, `opencode models`, `pi --list-models` fallbacks included), routes by `task_type` across Writer/Reader pools, skips rate-limited CLIs on temporary cooldown, and offers one-click presets for **Kimi**, **Cursor Agent**, **Amp**, and **Droid**.
 - **Reasoning Effort, Fast Mode & Resolved Defaults**: Controls `reasoning_effort` and `fast_mode` uniformly across supported CLIs, task scenes, templates, and Worker cards, while automatically surfacing each CLI's actual runtime default model and effective effort.
 - **Reusable Team Playbooks**: Ships with `feature-squad`, `bug-hunt`, `doc-and-test`, and `review-loop`, merged with global and repository `.agy-ext-swarm/templates.json` (plus one-click template capture from an active swarm).
 
@@ -103,6 +103,12 @@ agy plugin install https://github.com/ycuwq/agy-ext-swarm
 | `codex` | `codex` (`$CODEX_BIN`) | `exec resume` | Effort (`low`–`ultra`) + Fast | JSONL (`--json`), runs `codex exec` / `exec resume` with `--sandbox`. |
 | `gemini` | `gemini` (`$GEMINI_BIN`) | `--resume` | — | `stream-json` via `gemini -p --output-format stream-json`. |
 | `agy` | `agy` (`$AGY_BIN`) | `--conversation` | Effort (`low`–`max`) | Bidirectional `stream-json`, `--effort` / label tiers, sandboxed read-only review. |
+| `pi` | `pi` (`$PI_BIN`) | `--session` | Effort (`off`–`max`) | JSON mode (`--print --mode json`), `--thinking`, `--tools` read-only subset, auto-discovers `models-store.json` & `--list-models`. |
+| `hermes` | `hermes` (`$HERMES_BIN`) | `--resume` | Effort (`none`–`ultra`) | `stream-json` via `hermes chat --query-file - --oneshot`, `--yolo --accept-hooks` in write modes, reads `~/.hermes/config.yaml` & catalogs. |
+| `opencode` | `opencode` (`$OPENCODE_BIN`) | `--session` | Effort (`low`–`max`) via `#variant` | JSONL (`opencode run --format json`), `--agent plan` read-only, `OPENCODE_PERMISSION` allow in write modes, `opencode models` discovery. |
+| `qwen-code` | `qwen` (`$QWEN_BIN`) | `--resume` | — | `stream-json` via `qwen -p --output-format stream-json`, `--approval-mode plan|yolo`. |
+| `goose` | `goose` (`$GOOSE_BIN`) | `--resume --name` | — | `stream-json` via `goose run --output-format stream-json --text`, `GOOSE_MODE=chat|auto`. |
+| `aider` | `aider` (`$AIDER_BIN`) | `--restore-chat-history` | Effort (`low`–`high`) | Non-streaming text (`--yes-always --no-auto-commits --no-pretty --no-stream`), `--chat-mode ask` read-only, parses `Tokens:` / `Cost:` metrics. |
 | `custom` / `<id>` | Any executable | Optional `resumeArgs` | Optional via templates | `text` or `ndjson`, configured via inline `custom_command` or `providers.json`. |
 
 ### Provider Notes (`agy` & `dsh`)
@@ -116,7 +122,7 @@ agy plugin install https://github.com/ycuwq/agy-ext-swarm
 
 When `default_provider` is omitted in `ext_swarm_create`, AGY Ext Swarm picks:
 1. `"defaultProvider"` from `<repo_root>/.agy-ext-swarm/providers.json` or `${PLUGIN_DATA}/providers.json`, if set;
-2. Otherwise the first built-in CLI found on `PATH` (`dsh` -> `claude` -> `codex` -> `gemini` -> `agy`);
+2. Otherwise the first built-in CLI found on `PATH` (`dsh` -> `claude` -> `codex` -> `gemini` -> `agy` -> `pi` -> `hermes` -> `opencode` -> `qwen-code` -> `goose` -> `aider`);
 3. Otherwise the first available custom provider.
 
 Example `providers.json` (showing conditional option placeholders):

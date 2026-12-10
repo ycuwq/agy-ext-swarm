@@ -83,6 +83,12 @@ export function providerBadgeClass(provider?: string): string {
   if (p === 'codex' || p.startsWith('codex-')) return 'prov-codex';
   if (p === 'gemini' || p.startsWith('gemini-')) return 'prov-gemini';
   if (p === 'agy' || p.startsWith('agy-')) return 'prov-agy';
+  if (p === 'pi' || p.startsWith('pi-')) return 'prov-pi';
+  if (p === 'hermes' || p.startsWith('hermes-')) return 'prov-hermes';
+  if (p === 'opencode' || p.startsWith('opencode-')) return 'prov-opencode';
+  if (p === 'qwen-code' || p === 'qwen' || p.startsWith('qwen-')) return 'prov-qwen';
+  if (p === 'goose' || p.startsWith('goose-')) return 'prov-goose';
+  if (p === 'aider' || p.startsWith('aider-')) return 'prov-aider';
   if (p === 'dsh') return 'prov-dsh';
   return 'prov-custom';
 }

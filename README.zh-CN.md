@@ -9,7 +9,7 @@
 
 [快速开始](#快速开始) · [核心能力](#核心能力) · [支持的 CLI](#支持的-cli-执行器后端) · [配置说明](#配置说明) · [MCP 工具](#mcp-工具列表共-44-个18-模型工具--26-ui-专用工具) · [开发与打包](#开发与打包)
 
-一个独立开源的 Antigravity（AGY）插件：由 Antigravity 担任 **Coordinator（架构设计 / 任务拆解 / Diff 审查 / 合入把关）**，在共享消息板上并行调度本机多种外部无头编码 CLI 执行器——内置支持 **`dsh`（DeepSeek Harness）**、**Claude Code（`claude`）**、**OpenAI Codex（`codex`）**、**Gemini CLI（`gemini`）**、**Antigravity CLI（`agy`）** 以及**任意自定义 CLI 命令**，并在隔离的 `git worktree` 分支中安全协作交付。
+一个独立开源的 Antigravity（AGY）插件：由 Antigravity 担任 **Coordinator（架构设计 / 任务拆解 / Diff 审查 / 合入把关）**，在共享消息板上并行调度本机多种外部无头编码 CLI 执行器——内置支持 **`dsh`（DeepSeek Harness）**、**Claude Code（`claude`）**、**OpenAI Codex（`codex`）**、**Gemini CLI（`gemini`）**、**Antigravity CLI（`agy`）**、**Pi Coding Agent（`pi`）**、**Hermes Agent（`hermes`）**、**OpenCode（`opencode`）**、**Qwen Code（`qwen-code`）**、**Goose（`goose`）**、**Aider（`aider`）** 以及**任意自定义 CLI 命令**，并在隔离的 `git worktree` 分支中安全协作交付。
 
 ![AGY Ext Swarm 侧边栏预览](./assets/preview.svg)
 
@@ -68,13 +68,13 @@ agy plugin install https://github.com/ycuwq/agy-ext-swarm
 2. 打开看板或让 Antigravity 调用 `ext_swarm_providers`：首次启动的**引导向导（Onboarding）**会自动探测本机 CLI 与可用模型，一步完成默认后端与读写角色池配置。
 3. 直接用自然语言下达并行开发、批量重构、只读调研或交叉审查需求——Antigravity 会自动拉起隔离 worktree 执行器、验收 Diff 并引导一键合入或发起 GitHub PR。
 
-**环境要求**：`Node.js >= 20`、`git`（推荐 `>= 2.38` 以支持 `git merge-tree --write-tree`），以及至少一个 CLI（`dsh`、`claude`、`codex`、`gemini`、`agy` 或自定义命令）。
+**环境要求**：`Node.js >= 20`、`git`（推荐 `>= 2.38` 以支持 `git merge-tree --write-tree`），以及至少一个 CLI（`dsh`、`claude`、`codex`、`gemini`、`agy`、`pi`、`hermes`、`opencode`、`qwen-code`、`goose`、`aider` 或自定义命令）。
 
 ## 核心能力
 
 ### 1. 多 CLI 编排与智能路由
 - **免手动配置、AI 自动委派（`rules/AGENTS.md`）**：遇到多模块开发、批量分片、只读调研或交叉审查时，按 `balanced` / `prefer-external` / `manual-only` 策略自动建群调度；日常单文件小改动零打扰。
-- **模型自动发现、场景路由与一键预设**：自动探测本地缓存与 CLI 模型列表（含 `agy models` 异步兜底），支持按 `task_type` 分配读写工作池、429 限流冷却自动跳过，并内置 **OpenCode**、**Aider**、**Qwen Code**、**Goose** 一键预设。
+- **模型自动发现、场景路由与一键预设**：自动探测本地缓存与 CLI 模型列表（含 `agy models`、`opencode models`、`pi --list-models` 异步兜底），支持按 `task_type` 分配读写工作池、429 限流冷却自动跳过，并内置 **Kimi**、**Cursor Agent**、**Amp**、**Droid** 一键预设。
 - **跨 CLI 推理强度、快速档与真实默认值可观测**：统一支持 `reasoning_effort` 与 `fast_mode`（覆盖派活、路由、模板与卡片控制），并自动记录展示各后端实际生效的默认模型与推理档位。
 - **可复用团队编排模板**：内置 `feature-squad`、`bug-hunt`、`doc-and-test`、`review-loop` 模板，自动合并全局及仓库级 `.agy-ext-swarm/templates.json`（支持从当前群一键保存为模板）。
 
@@ -103,6 +103,12 @@ agy plugin install https://github.com/ycuwq/agy-ext-swarm
 | `codex` | `codex`（`$CODEX_BIN`） | `exec resume` | 推理强度（`low`–`ultra`）+ 快速档 | JSONL（`--json`），调用 `codex exec` / `exec resume` 并传递 `--sandbox`。 |
 | `gemini` | `gemini`（`$GEMINI_BIN`） | `--resume` | — | `stream-json`，通过 `gemini -p --output-format stream-json` 执行。 |
 | `agy` | `agy`（`$AGY_BIN`） | `--conversation` | 推理强度（`low`–`max`） | 双向 `stream-json`，支持 `--effort` 与显示名档位改写、沙箱只读审查。 |
+| `pi` | `pi`（`$PI_BIN`） | `--session` | 推理强度（`off`–`max`） | JSON 流（`--print --mode json`），支持 `--thinking`、`--tools` 只读子集，自动读取 `models-store.json` 与 `pi --list-models`。 |
+| `hermes` | `hermes`（`$HERMES_BIN`） | `--resume` | 推理强度（`none`–`ultra`） | `stream-json`（`hermes chat --query-file - --oneshot`），写模式附带 `--yolo --accept-hooks`，自动读取 `~/.hermes/config.yaml` 与模型缓存。 |
+| `opencode` | `opencode`（`$OPENCODE_BIN`） | `--session` | 推理强度（`low`–`max`）via `#variant` | JSONL（`opencode run --format json`），只读 `--agent plan`、写模式注入 `OPENCODE_PERMISSION`，支持 `opencode models` 发现。 |
+| `qwen-code` | `qwen`（`$QWEN_BIN`） | `--resume` | — | `stream-json`（`qwen -p --output-format stream-json`），按模式传递 `--approval-mode plan|yolo`。 |
+| `goose` | `goose`（`$GOOSE_BIN`） | `--resume --name` | — | `stream-json`（`goose run --output-format stream-json --text`），注入 `GOOSE_MODE=chat|auto`。 |
+| `aider` | `aider`（`$AIDER_BIN`） | `--restore-chat-history` | 推理强度（`low`–`high`） | 非流式文本（`--yes-always --no-auto-commits --no-pretty --no-stream`），只读 `--chat-mode ask`，自动解析 `Tokens:` / `Cost:`。 |
 | `custom` / `<id>` | 任意可执行命令 | 可选 `resumeArgs` | 可通过模板参数配置 | `text` 或 `ndjson`，支持内联 `custom_command` 或 `providers.json` 登记。 |
 
 ### 后端使用提醒（`agy` 与 `dsh`）
@@ -116,7 +122,7 @@ agy plugin install https://github.com/ycuwq/agy-ext-swarm
 
 未显式指定 `default_provider` 时，插件按以下顺序选择默认后端：
 1. 读取 `<repo_root>/.agy-ext-swarm/providers.json` 或 `${PLUGIN_DATA}/providers.json` 中的 `"defaultProvider"`；
-2. 否则按 `dsh` → `claude` → `codex` → `gemini` → `agy` 顺序选用 `PATH` 中首个可用内置 CLI；
+2. 否则按 `dsh` → `claude` → `codex` → `gemini` → `agy` → `pi` → `hermes` → `opencode` → `qwen-code` → `goose` → `aider` 顺序选用 `PATH` 中首个可用内置 CLI；
 3. 再否则选用首个可用自定义 CLI。
 
 `providers.json` 配置示例（含条件参数占位符）：

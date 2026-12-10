@@ -11,45 +11,46 @@ export interface CustomCliPreset {
 }
 
 export const CUSTOM_CLI_PRESETS: Record<string, CustomCliPreset> = {
-  opencode: {
-    id: 'opencode',
-    name: 'OpenCode CLI',
-    command: 'opencode',
+  kimi: {
+    id: 'kimi',
+    name: 'Kimi CLI',
+    command: 'kimi',
     defaultModel: 'default',
     promptMode: 'arg',
     outputFormat: 'ndjson',
-    args: 'run --format json {{?model:-m}} {{model}} {{prompt}}',
-    resumeArgs: 'run --format json {{?model:-m}} {{model}} --session {{sessionId}} {{prompt}}',
-    listModelsArgs: 'models',
+    args: '--print --output-format stream-json {{?model:--model}} -p {{prompt}}',
+    resumeArgs:
+      '--print --output-format stream-json {{?model:--model}} --session {{sessionId}} -p {{prompt}}',
   },
-  aider: {
-    id: 'aider',
-    name: 'Aider CLI',
-    command: 'aider',
-    defaultModel: 'default',
-    promptMode: 'arg',
-    outputFormat: 'text',
-    args: '--yes-always --no-auto-commits {{?model:--model}} {{model}} --message {{prompt}}',
-    resumeArgs: '--yes-always --no-auto-commits {{?model:--model}} {{model}} --restore-chat-history --message {{prompt}}',
-  },
-  qwen: {
-    id: 'qwen-code',
-    name: 'Qwen Code CLI',
-    command: 'qwen',
+  cursor: {
+    id: 'cursor-agent',
+    name: 'Cursor Agent CLI',
+    command: 'cursor-agent',
     defaultModel: 'default',
     promptMode: 'arg',
     outputFormat: 'ndjson',
-    args: '{{?model:--model}} {{model}} -p {{prompt}} --output-format stream-json',
-    resumeArgs: '--resume {{sessionId}} {{?model:--model}} {{model}} -p {{prompt}} --output-format stream-json',
+    args: '-p --output-format stream-json {{?model:--model}} {{prompt}}',
+    resumeArgs:
+      '-p --output-format stream-json --resume {{sessionId}} {{?model:--model}} {{prompt}}',
   },
-  goose: {
-    id: 'goose',
-    name: 'Goose CLI',
-    command: 'goose',
+  amp: {
+    id: 'amp',
+    name: 'Amp CLI',
+    command: 'amp',
+    defaultModel: 'default',
+    promptMode: 'stdin',
+    outputFormat: 'ndjson',
+    args: '-x --stream-json',
+    resumeArgs: 'threads continue {{sessionId}} -x --stream-json',
+  },
+  droid: {
+    id: 'droid',
+    name: 'Factory Droid CLI',
+    command: 'droid',
     defaultModel: 'default',
     promptMode: 'arg',
-    outputFormat: 'text',
-    args: 'run {{?model:--model}} {{model}} -t {{prompt}}',
-    resumeArgs: 'run --resume {{?model:--model}} {{model}} -t {{prompt}}',
+    outputFormat: 'ndjson',
+    args: 'exec --output-format stream-json {{?model:-m}} {{prompt}}',
+    resumeArgs: 'exec --output-format stream-json -s {{sessionId}} {{?model:-m}} {{prompt}}',
   },
 };
