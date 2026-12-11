@@ -1,7 +1,7 @@
 {
   "name": "agy-ext-swarm",
-  "version": "0.8.4",
-  "description": "External multi-CLI agent swarm plugin for Antigravity supporting dsh, Claude Code, Codex, Gemini CLI, Antigravity CLI (agy), and custom CLIs with shared board, @mention routing, git worktree isolation, unified token/cache telemetry, and bilingual (中/EN) live UI.",
+  "version": "0.9.0",
+  "description": "External multi-CLI agent swarm plugin for Antigravity supporting dsh, Claude Code, Codex, Gemini CLI, Antigravity CLI (agy), Pi, Hermes, OpenCode, Qwen Code, Goose, Aider, and custom CLIs with shared board, @mention routing, git worktree isolation, unified token/cache telemetry, and bilingual (中/EN) live UI.",
   "type": "module",
   "license": "MIT",
   "homepage": "https://github.com/ycuwq/agy-ext-swarm",
@@ -23,7 +23,13 @@
     "claude-code",
     "codex",
     "gemini-cli",
-    "dsh"
+    "dsh",
+    "pi",
+    "hermes",
+    "opencode",
+    "qwen-code",
+    "goose",
+    "aider"
   ],
   "engines": {
     "node": ">=20"

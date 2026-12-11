@@ -4,6 +4,18 @@ All notable changes to **AGY Ext Swarm** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-11
+
+### Added
+
+- **Six New Native Built-In CLI Providers (`server/src/providers/pi.ts`, `hermes.ts`, `opencode.ts`, `qwen.ts`, `goose.ts`, `aider.ts`)**: Added first-class built-in adapters for **Pi Coding Agent (`pi`)**, **Hermes Agent (`hermes`)**, **OpenCode (`opencode`)**, **Qwen Code (`qwen-code`)**, **Goose (`goose`)**, and **Aider (`aider`)**, complete with stream/output parsers, session resume flags, reasoning-effort option mapping (`server/shared/model-options.ts`), local model/catalog discovery (`server/src/models/local-discovery.ts`), terminal takeover commands (`server/shared/takeover.ts`), UI provider badges, Onboarding/Settings/Preset updates (`server/ui/presets.ts`, `server/ui/helpers.ts`, `server/ui/i18n.ts`), and synced documentation (`README.md`, `README.zh-CN.md`, `skills/agy-ext-swarm/SKILL.md`).
+- **Per-Worker Stall Timeout & Adapter Lifecycle Hooks (`server/shared/types.ts`, `server/src/providers/shared.ts`, `server/src/runner-turn.ts`, `server/src/runner.ts`)**: Added per-worker `stall_timeout_seconds` across `ext_swarm_add`, `ext_swarm_update_worker`, `app_add_worker`, and worker templates (`server/src/templates.ts`, `server/src/runner-orchestration.ts`), plus optional `defaultStallTimeoutSeconds` (`900s` for `hermes`), `parseStderrLine`, and `onAbortTurn` lifecycle hooks wired into timeout termination, `killWorker`, and `shutdown()` via `activeAborters`.
+
+### Fixed
+
+- **Hermes Gateway Abort, Early Session Capture & Split-Brain Prevention (`server/src/providers/hermes.ts`, `server/src/runner-turn.ts`, `server/src/providers/config-store.ts`)**: Added `onAbortTurn` using `hermes gateway attach --json` and WebSocket JSON-RPC (`session.resume` + `session.interrupt` with `stale_generation` retry and bounded timeout budget), guarded `autoFailover` and `canAutoConverge` when abort confirmation fails to avoid concurrent worktree corruption, parsed `Session:`/`session_id:` from stderr via `parseStderrLine` when `system.init.session_id` is empty, and preserved `sessionId` across step-0 timeouts in `isUnusableFirstSession` so interrupted turns cleanly `--resume`.
+- **Hermes Cache Token Disambiguation & Cumulative Resume Deduplication (`server/src/providers/hermes.ts`, `server/src/runner-turn.ts`, `server/src/tools/common.ts`)**: Disambiguated Hermes Gateway inclusive `tokens.input` (`uncached + cache_read + cache_write`) from legacy exclusive `input_tokens` to eliminate cache-read/cache-write double-counting in cost estimation and cache hit rates; added `cumulative` usage watermark tracking (`sessionUsageBaseline`, redacted in `redactMemberForModel`) with counter-reset detection across resumed turns; deduplicated `stripAnsi` into `server/src/providers/shared.ts`; and added unit and mock-WS MCP integration tests (`server/test/providers.test.mjs`).
+
 ## [0.8.4] - 2026-12-03
 
 ### Added
